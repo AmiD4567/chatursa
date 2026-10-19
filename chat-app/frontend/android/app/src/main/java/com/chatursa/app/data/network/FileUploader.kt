@@ -21,11 +21,16 @@ class FileUploader {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    suspend fun upload(context: Context, uri: Uri, mimeType: String): UploadResult? = withContext(Dispatchers.IO) {
+    suspend fun upload(
+        context: Context,
+        uri: Uri,
+        mimeType: String,
+        displayName: String? = null
+    ): UploadResult? = withContext(Dispatchers.IO) {
         try {
             val inputStream = context.contentResolver.openInputStream(uri) ?: return@withContext null
             val bytes = inputStream.readBytes().also { inputStream.close() }
-            val fileName = getFileName(context, uri, mimeType)
+            val fileName = displayName?.takeIf { it.isNotBlank() } ?: getFileName(context, uri, mimeType)
 
             val body = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)

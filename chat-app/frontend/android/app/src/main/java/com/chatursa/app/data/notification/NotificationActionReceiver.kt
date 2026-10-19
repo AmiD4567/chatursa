@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.AsyncTask
 import com.chatursa.app.AppConfig
+import com.chatursa.app.data.Prefs
 import com.chatursa.app.data.model.User
 import com.google.gson.Gson
 import okhttp3.MediaType.Companion.toMediaType
@@ -26,21 +27,45 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val EXTRA_SENDER_ID = "senderId"
         const val KEY_REPLY_TEXT = "reply_text"
         private const val TAG = "NotificationActionReceiver"
+
+        private fun currentUser(): User? {
+            val json = Prefs.auth.getString(Prefs.KEY_USER_DATA, null) ?: return null
+            return try {
+                Gson().fromJson(json, User::class.java)
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        private fun httpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .build()
+
+        private fun fetchCsrfToken(): String {
+            return try {
+                val url = java.net.URL("${AppConfig.SERVER_URL}/api/csrf-token")
+                val conn = url.openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                JSONObject(conn.inputStream.bufferedReader().readText()).optString("csrfToken", TAG)
+            } catch (e: Exception) {
+                android.util.Log.e(TAG, "CSRF token fetch failed", e)
+                TAG
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
         val chatId = intent.getStringExtra(EXTRA_CHAT_ID)
-        val messageId = intent.getStringExtra(EXTRA_MESSAGE_ID)
-        val senderId = intent.getStringExtra(EXTRA_SENDER_ID)
 
         if (chatId == null) return
 
         when (action) {
             ACTION_MARK_READ -> {
                 resultCode = Activity.RESULT_OK
-                val pendingResult = goAsync()
-                MarkReadTask(context, chatId, senderId, pendingResult).execute()
+                MarkReadTask(chatId, goAsync()).execute()
             }
             ACTION_REPLY -> {
                 val results = RemoteInput.getResultsFromIntent(intent)
@@ -48,43 +73,41 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 if (replyText.isNullOrBlank()) return
 
                 resultCode = Activity.RESULT_OK
-                val pendingResult = goAsync()
-                ReplyTask(context, chatId, replyText, senderId, pendingResult).execute()
+                ReplyTask(chatId, replyText, goAsync()).execute()
             }
         }
     }
 
+    private fun currentUser(): User? {
+        val json = Prefs.auth.getString(Prefs.KEY_USER_DATA, null) ?: return null
+        return try {
+            Gson().fromJson(json, User::class.java)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private class MarkReadTask(
-        private val context: Context,
         private val chatId: String,
-        private val senderId: String?,
         private val pendingResult: PendingResult
     ) : AsyncTask<Void, Void, Void>() {
         override fun doInBackground(vararg params: Void?): Void? {
             try {
-                val prefs = context.getSharedPreferences("chat_ursa", Context.MODE_PRIVATE)
-                val userJson = prefs.getString("user_data", null)
-                val user = userJson?.let { Gson().fromJson(it, User::class.java) }
+                val user = currentUser() ?: return null.also { pendingResult.finish() }
 
-                if (user != null) {
-                    val client = OkHttpClient.Builder()
-                        .connectTimeout(10, TimeUnit.SECONDS)
-                        .readTimeout(10, TimeUnit.SECONDS)
-                        .build()
-
-                    val json = JSONObject().apply {
-                        put("chatId", chatId)
-                        put("userId", user.id)
-                    }
-
-                    val body = json.toString().toRequestBody("application/json".toMediaType())
-                    val request = Request.Builder()
-                        .url("${AppConfig.SERVER_URL}/api/messages/read")
-                        .post(body)
-                        .build()
-
-                    client.newCall(request).execute()
+                val json = JSONObject().apply {
+                    put("chatId", chatId)
+                    put("userId", user.id)
                 }
+
+                val body = json.toString().toRequestBody("application/json".toMediaType())
+                val request = Request.Builder()
+                    .url("${AppConfig.SERVER_URL}/api/messages/read")
+                    .header("X-CSRF-Token", fetchCsrfToken())
+                    .post(body)
+                    .build()
+
+                httpClient().newCall(request).execute()
             } catch (e: Exception) {
                 android.util.Log.e(TAG, "Mark read failed", e)
             }
@@ -94,38 +117,29 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     private class ReplyTask(
-        private val context: Context,
         private val chatId: String,
         private val replyText: String,
-        private val senderId: String?,
         private val pendingResult: PendingResult
     ) : AsyncTask<Void, Void, Void>() {
         override fun doInBackground(vararg params: Void?): Void? {
             try {
-                val prefs = context.getSharedPreferences("chat_ursa", Context.MODE_PRIVATE)
-                val userJson = prefs.getString("user_data", null)
-                val user = userJson?.let { Gson().fromJson(it, User::class.java) }
+                val user = currentUser() ?: return null.also { pendingResult.finish() }
 
-                if (user != null) {
-                    val client = OkHttpClient.Builder()
-                        .connectTimeout(10, TimeUnit.SECONDS)
-                        .readTimeout(10, TimeUnit.SECONDS)
-                        .build()
-
-                    val json = JSONObject().apply {
-                        put("chatId", chatId)
-                        put("senderId", user.id)
-                        put("text", replyText)
-                    }
-
-                    val body = json.toString().toRequestBody("application/json".toMediaType())
-                    val request = Request.Builder()
-                        .url("${AppConfig.SERVER_URL}/api/messages")
-                        .post(body)
-                        .build()
-
-                    client.newCall(request).execute()
+                val json = JSONObject().apply {
+                    put("chatId", chatId)
+                    put("senderId", user.id)
+                    put("text", replyText)
                 }
+
+                val body = json.toString().toRequestBody("application/json".toMediaType())
+                val request = Request.Builder()
+                    .url("${AppConfig.SERVER_URL}/api/messages")
+                    // Без заголовка бэкенд отвечает 403 и быстрый ответ молча теряется.
+                    .header("X-CSRF-Token", fetchCsrfToken())
+                    .post(body)
+                    .build()
+
+                httpClient().newCall(request).execute()
             } catch (e: Exception) {
                 android.util.Log.e(TAG, "Reply failed", e)
             }

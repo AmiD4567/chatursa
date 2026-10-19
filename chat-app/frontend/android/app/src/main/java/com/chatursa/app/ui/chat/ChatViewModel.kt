@@ -8,10 +8,14 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.chatursa.app.AppGraph
+import com.chatursa.app.data.Prefs
 import com.chatursa.app.data.model.Chat
 import com.chatursa.app.data.model.FileData
 import com.chatursa.app.data.model.LinkPreview
 import com.chatursa.app.data.model.Message
+import com.chatursa.app.data.model.MessagePoll
+import com.chatursa.app.data.model.PollOption
 import com.chatursa.app.data.model.ReplyTo
 import com.chatursa.app.data.model.User
 import com.chatursa.app.data.network.AudioRecorder
@@ -20,6 +24,8 @@ import com.chatursa.app.data.network.FileUploader
 import com.chatursa.app.data.network.RetrofitClient
 import com.chatursa.app.data.network.SocketEvent
 import com.chatursa.app.data.network.SocketManager
+import com.chatursa.app.data.repository.ChatRepository
+import com.chatursa.app.data.repository.ConnectionState
 import com.chatursa.app.data.sticker.StickerManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -48,6 +54,19 @@ data class ChatUiState(
     val isRecording: Boolean = false,
     val recordingDurationMs: Long = 0L,
     val pinnedMessage: Message? = null,
+    val pinnedMessages: List<Message> = emptyList(),
+    val scrollToMessageId: String? = null,
+    val scrollToToken: Long = 0L,
+    val selfDestructSeconds: Int = 0,
+    val showSelfDestructPicker: Boolean = false,
+    val threadOriginal: Message? = null,
+    val threadReplies: List<Message> = emptyList(),
+    val threadLoading: Boolean = false,
+    val threadError: String? = null,
+    val showPollCreator: Boolean = false,
+    val readByMessage: Message? = null,
+    val readByUsers: List<com.chatursa.app.data.model.ReadByEntry> = emptyList(),
+    val readByLoading: Boolean = false,
     val imageViewerUrls: List<String> = emptyList(),
     val imageViewerIndex: Int = 0,
     val linkPreviews: Map<String, LinkPreview> = emptyMap(),
@@ -66,7 +85,8 @@ class ChatViewModel(
     private val savedStateHandle: SavedStateHandle
 ) : AndroidViewModel(application) {
 
-    private val socketManager = SocketManager()
+    private val repo: ChatRepository = AppGraph.chats
+    private val socketManager: SocketManager get() = repo.connected
     private val _uiState = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
@@ -81,6 +101,8 @@ class ChatViewModel(
     private val fileUploader = FileUploader()
 
     companion object {
+        private val TWO_HOURS_MS = 2 * 60 * 60 * 1000L
+
         // Домен обязателен сразу после схемы (отсекает вставленные стектрейсы вида
         // https://act=... / https://ChatScreen.kt:715); порт и путь — опциональны.
         private val URL_REGEX = Regex(
@@ -115,12 +137,19 @@ class ChatViewModel(
         _uiState.value = ChatUiState(
             chat = chat,
             currentUser = user,
-            isLoading = true
+            isLoading = true,
+            isConnected = repo.connection.value == ConnectionState.Connected
         )
 
-        socketManager.connect(user)
+        // Сокет общий для приложения: connect() — no-op, если уже подключены.
+        repo.connect(user)
         socketManager.getUsers()
         startCollecting()
+
+        if (repo.connection.value == ConnectionState.Connected) {
+            socketManager.joinChat(chat.id)
+            pendingChatId = null
+        }
     }
 
     private fun startCollecting() {
@@ -198,10 +227,102 @@ class ChatViewModel(
                             }
                         }
                     }
+                    is SocketEvent.PollVote ->
+                        applyPollUpdate(event.payload)
+
+                    is SocketEvent.UserMentioned -> {
+                        _uiState.value = _uiState.value.copy(
+                            error = "${event.senderName} упомянул(а) вас: ${event.text.take(60)}"
+                        )
+                    }
+
                     is SocketEvent.MessageDeleted -> {
                         if (event.chatId == chatId) {
                             _uiState.value = _uiState.value.copy(
                                 messages = _uiState.value.messages.filter { it.id != event.messageId }
+                            )
+                        }
+                    }
+
+                    is SocketEvent.MessageHidden -> {
+                        if (event.chatId == chatId) {
+                            _uiState.value = _uiState.value.copy(
+                                messages = _uiState.value.messages.filter { it.id != event.messageId }
+                            )
+                        }
+                    }
+
+                    is SocketEvent.GroupEvent -> {
+                        if (event.chatId == chatId && event.text.isNotBlank()) {
+                            val system = Message(
+                                id = event.messageId ?: "ge_${System.nanoTime()}",
+                                chatId = event.chatId,
+                                senderId = "system",
+                                senderName = "",
+                                text = event.text,
+                                timestamp = event.timestamp ?: nowTimestamp(),
+                                isSystem = true
+                            )
+                            if (_uiState.value.messages.none { it.id == system.id }) {
+                                _uiState.value = _uiState.value.copy(
+                                    messages = _uiState.value.messages + system
+                                )
+                            }
+                        }
+                    }
+
+                    is SocketEvent.PinFailed -> {
+                        _uiState.value = _uiState.value.copy(error = event.message)
+                    }
+
+                    is SocketEvent.UploadError -> {
+                        _uiState.value = _uiState.value.copy(error = event.message)
+                    }
+
+                    is SocketEvent.RemovedFromChat -> {
+                        if (event.chatId == chatId) {
+                            _uiState.value = _uiState.value.copy(
+                                error = "Вас удалили из этого чата",
+                                chat = _uiState.value.chat?.copy(type = "left")
+                            )
+                        }
+                    }
+
+                    is SocketEvent.GroupSettingsUpdated,
+                    is SocketEvent.ParticipantRoleChanged,
+                    is SocketEvent.OwnershipTransferred,
+                    is SocketEvent.ParticipantAdded,
+                    is SocketEvent.ParticipantLeft -> {
+                        val updated = when (event) {
+                            is SocketEvent.GroupSettingsUpdated -> event.chat
+                            is SocketEvent.ParticipantRoleChanged -> event.chat
+                            is SocketEvent.OwnershipTransferred -> event.chat
+                            is SocketEvent.ParticipantAdded -> event.chat
+                            is SocketEvent.ParticipantLeft -> event.chat
+                            else -> null
+                        }
+                        if (updated != null && updated.id == chatId) {
+                            _uiState.value = _uiState.value.copy(
+                                chat = _uiState.value.chat?.let { current ->
+                                    current.copy(
+                                        name = updated.name.ifBlank { current.name },
+                                        avatar = updated.avatar ?: current.avatar,
+                                        description = updated.description ?: current.description,
+                                        announcement = updated.announcement ?: current.announcement,
+                                        restricted = updated.restricted,
+                                        participantsDetails = updated.participantsDetails
+                                            .ifEmpty { current.participantsDetails },
+                                        participants = updated.participants.ifEmpty { current.participants }
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    is SocketEvent.BotTyping -> {
+                        if (event.chatId == chatId) {
+                            _uiState.value = _uiState.value.copy(
+                                typingText = if (event.isTyping) "Помощник печатает..." else ""
                             )
                         }
                     }
@@ -240,9 +361,13 @@ class ChatViewModel(
                     is SocketEvent.MessagePinned -> {
                         if (event.chatId == chatId) {
                             if (event.message != null) {
-                                _uiState.value = _uiState.value.copy(pinnedMessage = event.message)
+                                _uiState.value = _uiState.value.copy(
+                                    pinnedMessages = _uiState.value.pinnedMessages
+                                        .filter { it.id != event.messageId } + listOfNotNull(event.message)
+                                )
                             }
                             _uiState.value = _uiState.value.copy(
+                                pinnedMessage = event.message ?: _uiState.value.pinnedMessage,
                                 messages = _uiState.value.messages.map {
                                     if (it.id == event.messageId) it.copy(isPinned = true) else it
                                 }
@@ -253,6 +378,7 @@ class ChatViewModel(
                         if (event.chatId == chatId) {
                             _uiState.value = _uiState.value.copy(
                                 pinnedMessage = null,
+                                pinnedMessages = _uiState.value.pinnedMessages.filter { it.id != event.messageId },
                                 messages = _uiState.value.messages.map {
                                     if (it.id == event.messageId) it.copy(isPinned = false) else it
                                 }
@@ -261,8 +387,10 @@ class ChatViewModel(
                     }
                     is SocketEvent.PinnedMessages -> {
                         if (event.chatId == chatId) {
-                            val latest = event.messages.firstOrNull()
-                            _uiState.value = _uiState.value.copy(pinnedMessage = latest)
+                            _uiState.value = _uiState.value.copy(
+                                pinnedMessage = event.messages.firstOrNull(),
+                                pinnedMessages = event.messages
+                            )
                         }
                     }
                     is SocketEvent.UserProfileUpdated -> {
@@ -325,11 +453,27 @@ class ChatViewModel(
         }
     }
 
-    fun sendMessage(text: String, fileUrl: String? = null, fileMimetype: String? = null, filename: String? = null, fileSize: Long = 0) {
+    fun sendMessage(
+        text: String,
+        fileUrl: String? = null,
+        fileMimetype: String? = null,
+        filename: String? = null,
+        fileSize: Long = 0,
+        forceReply: Message? = null
+    ) {
         val chat = _uiState.value.chat ?: return
         if (text.isBlank() && fileUrl == null) return
 
-        val replyTo = _uiState.value.replyToMessage
+        val replyTo = forceReply ?: _uiState.value.replyToMessage
+        val ttl = _uiState.value.selfDestructSeconds
+        val expiresAt = if (ttl > 0) isoFromNow(ttl) else null
+        val replyJson = replyTo?.let {
+            JSONObject().apply {
+                put("messageId", it.id)
+                put("text", it.text)
+                put("senderName", it.senderName)
+            }
+        }
         val file = if (fileUrl != null) {
             JSONObject().apply {
                 put("filename", filename ?: "Голосовое сообщение")
@@ -352,13 +496,33 @@ class ChatViewModel(
             fileData = fileUrl?.let { FileData(name = filename ?: "", url = it, size = fileSize, mimetype = fileMimetype ?: "") },
             replyTo = replyTo?.let { ReplyTo(it.id, it.text, it.senderName) },
             timestamp = nowTimestamp(),
-            status = "sending"
+            status = "sending",
+            expiresAt = expiresAt
         )
         _uiState.value = _uiState.value.copy(
             messages = _uiState.value.messages + optimistic,
-            replyToMessage = null
+            replyToMessage = null,
+            selfDestructSeconds = 0
         )
-        socketManager.sendMessage(chat.id, text, replyTo?.id, file, localId)
+        socketManager.sendMessage(chat.id, text, replyJson, file, localId, expiresAt)
+    }
+
+    private fun isoFromNow(seconds: Int): String {
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US)
+        fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return fmt.format(java.util.Date(System.currentTimeMillis() + seconds * 1000L))
+    }
+
+    fun setSelfDestruct(seconds: Int) {
+        _uiState.value = _uiState.value.copy(selfDestructSeconds = seconds)
+    }
+
+    fun showSelfDestructMenu() {
+        _uiState.value = _uiState.value.copy(showSelfDestructPicker = true)
+    }
+
+    fun hideSelfDestructMenu() {
+        _uiState.value = _uiState.value.copy(showSelfDestructPicker = false)
     }
 
     fun sendSticker(file: String) {
@@ -382,6 +546,16 @@ class ChatViewModel(
             showStickerPicker = false
         )
         socketManager.sendMessage(chat.id, text, null, null, localId)
+        rememberRecentSticker(file)
+    }
+
+    private fun rememberRecentSticker(file: String) {
+        val catalog = StickerManager.loadCatalog(getApplication())
+        val all = catalog.variants.values
+            .flatMap { it.categories.values }
+            .flatMap { it.stickers }
+        val item = all.firstOrNull { it.file == file } ?: return
+        StickerManager.addStickerToHistory(getApplication(), item)
     }
 
     fun retryMessage(message: Message) {
@@ -400,7 +574,13 @@ class ChatViewModel(
                 put("mimetype", it.mimetype)
             }
         }
-        socketManager.sendMessage(chat.id, message.text, message.replyTo?.messageId, file, localId)
+        socketManager.sendMessage(chat.id, message.text, message.replyTo?.let {
+            JSONObject().apply {
+                put("messageId", it.messageId)
+                put("text", it.text)
+                put("senderName", it.senderName)
+            }
+        }, file, localId)
     }
 
     fun loadOlder() {
@@ -487,6 +667,174 @@ class ChatViewModel(
         _uiState.value = _uiState.value.copy(showDeleteConfirm = message, showContextMenu = false)
     }
 
+    /**
+     * `mode=everyone` удаляет у всех, но сервер разрешает это автору только в
+     * течение 2 часов (или админу), `mode=me` прячет сообщение локально.
+     * Сокетный `delete_message` жёстко стирает запись у всех без окна — здесь
+     * он больше не используется.
+     */
+    fun confirmDelete(forEveryone: Boolean = true) {
+        val msg = _uiState.value.showDeleteConfirm ?: return
+        val user = _uiState.value.currentUser ?: return
+        _uiState.value = _uiState.value.copy(showDeleteConfirm = null)
+
+        if (!forEveryone) {
+            _uiState.value = _uiState.value.copy(
+                messages = _uiState.value.messages.filter { it.id != msg.id }
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val mode = if (forEveryone) "everyone" else "me"
+                val response = RetrofitClient.messagesApi.deleteMessage(
+                    messageId = msg.id,
+                    userId = user.id,
+                    mode = mode,
+                    adminId = if (user.isAdmin) user.id else null
+                )
+                if (!response.isSuccessful && forEveryone) {
+                    // Откат оптимистичного состояния: сервер не дал удалить у всех
+                    _uiState.value = _uiState.value.copy(
+                        error = if (response.code() == 403)
+                            "Удалить у всех можно только в течение 2 часов после отправки"
+                        else "Не удалось удалить сообщение"
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e("ChatVM", "deleteMessage failed", e)
+                _uiState.value = _uiState.value.copy(error = "Не удалось удалить сообщение")
+            }
+        }
+    }
+
+    fun canDeleteForEveryone(message: Message): Boolean {
+        val me = _uiState.value.currentUser ?: return false
+        if (message.senderId != me.id && !me.isAdmin) return false
+        if (me.isAdmin) return true
+        val sentAt = parseIsoTimestamp(message.timestamp) ?: return false
+        return System.currentTimeMillis() - sentAt <= TWO_HOURS_MS
+    }
+
+    fun deleteForEveryone(message: Message) {
+        _uiState.value = _uiState.value.copy(showDeleteConfirm = message)
+        confirmDelete(forEveryone = true)
+    }
+
+    // ── Треды ───────────────────────────────────────────────────────────────
+
+    fun openThread(message: Message) {
+        _uiState.value = _uiState.value.copy(threadLoading = true, threadError = null)
+        viewModelScope.launch {
+            val userId = _uiState.value.currentUser?.id ?: return@launch
+            try {
+                val response = RetrofitClient.messagesApi.thread(message.id, userId)
+                val body = response.body()
+                if (response.isSuccessful && body != null) {
+                    _uiState.value = _uiState.value.copy(
+                        threadLoading = false,
+                        threadOriginal = body.original ?: message,
+                        threadReplies = body.replies
+                    )
+                } else {
+                    _uiState.value = _uiState.value.copy(
+                        threadLoading = false,
+                        threadError = "Не удалось загрузить обсуждение"
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e("ChatVM", "openThread failed", e)
+                _uiState.value = _uiState.value.copy(
+                    threadLoading = false,
+                    threadError = "Не удалось загрузить обсуждение"
+                )
+            }
+        }
+    }
+
+    fun closeThread() {
+        _uiState.value = _uiState.value.copy(
+            threadOriginal = null,
+            threadReplies = emptyList(),
+            threadLoading = false,
+            threadError = null
+        )
+    }
+
+    fun sendThreadReply(text: String) {
+        val original = _uiState.value.threadOriginal ?: return
+        val chat = _uiState.value.chat ?: return
+        val me = _uiState.value.currentUser ?: return
+        if (text.isBlank()) return
+
+        val localId = "thread_local_${java.util.UUID.randomUUID()}"
+        val optimistic = Message(
+            id = localId,
+            localId = localId,
+            chatId = chat.id,
+            senderId = me.id,
+            senderName = me.username,
+            senderAvatar = me.avatar,
+            text = text,
+            timestamp = nowTimestamp(),
+            status = "sending",
+            replyTo = ReplyTo(original.id, original.text, original.senderName)
+        )
+        _uiState.value = _uiState.value.copy(threadReplies = _uiState.value.threadReplies + optimistic)
+
+        viewModelScope.launch {
+            try {
+                // Ответ в треде помечается thread=1 и не попадает в основную ленту.
+                val response = RetrofitClient.messagesApi.sendRest(
+                    mapOf(
+                        "chatId" to chat.id,
+                        "senderId" to me.id,
+                        "text" to text,
+                        "replyTo" to mapOf(
+                            "messageId" to original.id,
+                            "text" to original.text,
+                            "senderName" to original.senderName,
+                            "thread" to true
+                        )
+                    )
+                )
+                val ok = response.isSuccessful
+                _uiState.value = _uiState.value.copy(
+                    threadReplies = _uiState.value.threadReplies.map {
+                        if (it.localId == localId) it.copy(status = if (ok) "sent" else "failed") else it
+                    }
+                )
+                if (ok) openThread(original)
+            } catch (e: Exception) {
+                Log.e("ChatVM", "sendThreadReply failed", e)
+                _uiState.value = _uiState.value.copy(
+                    threadReplies = _uiState.value.threadReplies.map {
+                        if (it.localId == localId) it.copy(status = "failed") else it
+                    }
+                )
+            }
+        }
+    }
+
+    private fun parseIsoTimestamp(raw: String): Long? {
+        if (raw.isBlank()) return null
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX"
+        )
+        for (p in patterns) {
+            val parsed = runCatching {
+                java.text.SimpleDateFormat(p, java.util.Locale.US)
+                    .apply { isLenient = false }
+                    .parse(raw.replace(" ", "T"))?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
     fun confirmDelete() {
         _uiState.value.showDeleteConfirm?.let { msg ->
             socketManager.deleteMessage(msg.id)
@@ -526,6 +874,25 @@ class ChatViewModel(
     fun unpinCurrent() {
         _uiState.value.pinnedMessage?.let { msg ->
             socketManager.unpinMessage(msg.id)
+        }
+    }
+
+    fun cyclePinnedMessage() {
+        val pinned = _uiState.value.pinnedMessages
+        if (pinned.isEmpty()) return
+        val currentId = _uiState.value.pinnedMessage?.id
+        val nextIndex = pinned.indexOfFirst { it.id == currentId } + 1
+        val next = pinned[nextIndex % pinned.size]
+        _uiState.value = _uiState.value.copy(pinnedMessage = next)
+    }
+
+    fun jumpToMessage(messageId: String) {
+        _uiState.value = _uiState.value.copy(scrollToMessageId = messageId, scrollToToken = System.nanoTime())
+    }
+
+    fun consumeScrollRequest() {
+        if (_uiState.value.scrollToMessageId != null) {
+            _uiState.value = _uiState.value.copy(scrollToMessageId = null)
         }
     }
 
@@ -586,24 +953,51 @@ class ChatViewModel(
     }
 
     fun uploadAndSendFile(context: android.content.Context, uri: android.net.Uri, mimeType: String? = null) {
+        uploadAndSendFiles(context, listOf(uri), _uiState.value.replyToMessage, mimeType)
+    }
+
+    /**
+     * Мульти-загрузка. Как и в веб-версии текст и reply прикрепляются только
+     * к первому сообщению — остальные файлы уходят отдельными сообщениями.
+     */
+    fun uploadAndSendFiles(
+        context: android.content.Context,
+        uris: List<android.net.Uri>,
+        replyTo: Message? = _uiState.value.replyToMessage,
+        firstMimeType: String? = null
+    ) {
+        if (uris.isEmpty()) return
+
         viewModelScope.launch {
-            try {
-                val mt = mimeType ?: context.contentResolver.getType(uri) ?: "application/octet-stream"
-                val result = fileUploader.upload(context, uri, mt)
-                if (result != null) {
-                    sendMessage(
-                        text = "",
-                        fileUrl = result.url,
-                        fileMimetype = result.mimetype,
-                        filename = result.filename,
-                        fileSize = result.size
-                    )
+            uris.forEachIndexed { index, uri ->
+                val mime = when {
+                    index == 0 && firstMimeType != null -> firstMimeType
+                    else -> context.contentResolver.getType(uri) ?: "application/octet-stream"
                 }
-            } catch (e: Exception) {
-                Log.e("ChatVM", "uploadAndSendFile error", e)
+                val name = queryDisplayName(context, uri)
+                val result = runCatching { fileUploader.upload(context, uri, mime, name) }.getOrNull()
+                    ?: return@forEachIndexed
+
+                // Как и в веб-версии reply прикрепляется только к первому файлу.
+                sendMessage(
+                    text = "",
+                    fileUrl = result.url,
+                    fileMimetype = result.mimetype,
+                    filename = result.filename,
+                    fileSize = result.size,
+                    forceReply = if (index == 0) replyTo else null
+                )
             }
         }
     }
+
+    private fun queryDisplayName(context: android.content.Context, uri: android.net.Uri): String? =
+        runCatching {
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+            }
+        }.getOrNull()
 
     fun startSearch() {
         _uiState.value = _uiState.value.copy(isSearching = true, searchQuery = "")
@@ -632,7 +1026,7 @@ class ChatViewModel(
         viewModelScope.launch {
             try {
                 val api = RetrofitClient.apiService
-                val response = api.getLinkPreview(url)
+                val response = api.linkPreview(url)
                 if (response.isSuccessful) {
                     val preview = response.body() ?: return@launch
                     previewCache[url] = preview
@@ -685,9 +1079,132 @@ class ChatViewModel(
         socketManager.removeReaction(messageId, emoji)
     }
 
-    private val draftPrefs: SharedPreferences by lazy {
-        getApplication<Application>().getSharedPreferences("chat_drafts", Context.MODE_PRIVATE)
+    // ── Опросы ───────────────────────────────────────────────────────────────
+
+fun createPoll(question: String, options: List<String>, isAnonymous: Boolean, allowsMultiple: Boolean) {
+        val chat = _uiState.value.chat ?: return
+        val userId = _uiState.value.currentUser?.id ?: return
+        val cleanOptions = options.map { it.trim() }.filter { it.isNotEmpty() }.take(10)
+        if (question.isBlank() || cleanOptions.size < 2) {
+            _uiState.value = _uiState.value.copy(error = "Нужно минимум 2 варианта ответа")
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                RetrofitClient.chatsApi.createPoll(
+                    mapOf(
+                        "chatId" to chat.id,
+                        "userId" to userId,
+                        "question" to question.trim(),
+                        "options" to cleanOptions,
+                        "isAnonymous" to isAnonymous,
+                        "allowsMultiple" to allowsMultiple
+                    )
+                )
+                _uiState.value = _uiState.value.copy(showPollCreator = false)
+            } catch (e: Exception) {
+                Log.e("ChatVM", "createPoll failed", e)
+                _uiState.value = _uiState.value.copy(error = "Не удалось создать опрос")
+            }
+        }
     }
+
+    fun vote(pollId: String, optionIndex: Int) {
+        val userId = _uiState.value.currentUser?.id ?: return
+        viewModelScope.launch {
+            runCatching { RetrofitClient.chatsApi.vote(pollId, mapOf("userId" to userId, "optionIndex" to optionIndex)) }
+        }
+    }
+
+    fun showPollCreator() {
+        _uiState.value = _uiState.value.copy(showPollCreator = true)
+    }
+
+    fun hidePollCreator() {
+        _uiState.value = _uiState.value.copy(showPollCreator = false)
+    }
+
+    fun applyPollUpdate(pollJson: JSONObject) {
+        val pollId = pollJson.optString("id", "")
+        if (pollId.isBlank()) return
+        _uiState.value = _uiState.value.copy(
+            messages = _uiState.value.messages.map { msg ->
+                val current = msg.poll ?: return@map msg
+                if (current.id != pollId) msg else msg.copy(poll = mergePoll(current, pollJson))
+            }
+        )
+    }
+
+    private fun mergePoll(current: MessagePoll, update: JSONObject): MessagePoll {
+        val options = update.optJSONArray("options")?.let { arr ->
+            (0 until arr.length()).map { i ->
+                val o = arr.optJSONObject(i) ?: return@map null
+                PollOption(
+                    index = o.optInt("index", i),
+                    text = o.optString("text", ""),
+                    votes = o.optInt("votes", o.optInt("count", 0))
+                )
+            }.filterNotNull()
+        } ?: current.options
+
+        val voted = update.optJSONArray("votedIndices")?.let { arr ->
+            (0 until arr.length()).map { arr.optInt(it, -1) }
+        } ?: current.votedIndices
+
+        return current.copy(options = options, votedIndices = voted)
+    }
+
+    fun sendBotButtonText(text: String) {
+        val chat = _uiState.value.chat ?: return
+        sendMessage(text)
+    }
+
+    // ── Кто прочитал ────────────────────────────────────────────────────────
+
+    fun toggleReadBy(message: Message) {
+        val existing = _uiState.value.readByMessage
+        if (existing?.id == message.id) {
+            _uiState.value = _uiState.value.copy(readByMessage = null, readByUsers = emptyList())
+            return
+        }
+
+        _uiState.value = _uiState.value.copy(
+            readByMessage = message,
+            readByLoading = true,
+            readByUsers = emptyList()
+        )
+
+        viewModelScope.launch {
+            runCatching {
+                RetrofitClient.messagesApi.readBy(message.id).body()?.get("readers")
+            }.onSuccess { readers ->
+                _uiState.value = _uiState.value.copy(
+                    readByLoading = false,
+                    readByUsers = readers.orEmpty().map {
+                        com.chatursa.app.data.model.ReadByEntry(
+                            userId = it.userId,
+                            username = it.username,
+                            avatar = it.avatar,
+                            readAt = it.readAt
+                        )
+                    }
+                )
+            }.onFailure {
+                _uiState.value = _uiState.value.copy(readByLoading = false)
+            }
+        }
+    }
+
+    fun hideReadBy() {
+        _uiState.value = _uiState.value.copy(
+            readByMessage = null,
+            readByUsers = emptyList(),
+            readByLoading = false
+        )
+    }
+
+    private val draftPrefs: SharedPreferences get() = Prefs.drafts
 
     fun loadDraft(chatId: String): String = draftPrefs.getString(chatId, "") ?: ""
 
@@ -704,20 +1221,15 @@ class ChatViewModel(
 
     fun disconnect() {
         collectJob?.cancel()
-        socketManager.disconnect()
+        // Сокет общий для приложения — здесь только отписка от событий экрана
         pendingChatId = null
     }
 
     private fun markMessagesAsRead(messages: List<Message>) {
         val userId = _uiState.value.currentUser?.id ?: return
-        val unreadIds = messages
-            .filter { it.senderId != userId && it.readAt == null }
-            .map { it.id }
-        if (unreadIds.isNotEmpty()) {
-            _uiState.value.chat?.let { chat ->
-                socketManager.markRead(chat.id, unreadIds)
-            }
-        }
+        val hasUnreadFromOthers = messages.any { it.senderId != userId && it.readAt == null }
+        if (!hasUnreadFromOthers) return
+        _uiState.value.chat?.let { chat -> socketManager.markRead(chat.id) }
     }
 
     private fun updateReaction(messageId: String, userId: String, emoji: String, userName: String, add: Boolean) {
@@ -742,6 +1254,5 @@ class ChatViewModel(
     override fun onCleared() {
         super.onCleared()
         collectJob?.cancel()
-        socketManager.disconnect()
     }
 }

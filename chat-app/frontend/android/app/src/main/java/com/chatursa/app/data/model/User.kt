@@ -9,7 +9,11 @@ data class User(
     val statusText: String? = null,
     val status: String = "offline",
     val isAdmin: Boolean = false,
+    val canEditWiki: Boolean = false,
+    val canBookMeetingRoom: Boolean = false,
     val mobilePhone: String? = null,
+    val workPhone: String? = null,
+    val birthDate: String? = null,
     val about: String? = null,
     val lastSeen: String? = null
 )
@@ -67,7 +71,9 @@ data class Message(
     val expiresAt: String? = null,
     val replyCount: Int = 0,
     val localId: String? = null,
-    val status: String = "sent"
+    val status: String = "sent",
+    val poll: MessagePoll? = null,
+    val buttons: List<BotButton> = emptyList()
 )
 
 data class FileData(
@@ -93,4 +99,27 @@ data class Reaction(
     val userId: String = "",
     val emoji: String = "",
     val userName: String = ""
+)
+
+/** Опрос, встроенный в сообщение (сервер присылает его в new_message / chat_history). */
+data class MessagePoll(
+    val id: String = "",
+    val question: String = "",
+    val options: List<PollOption> = emptyList(),
+    val isAnonymous: Boolean = false,
+    val allowsMultiple: Boolean = false,
+    val closesAt: String? = null,
+    val hideResultsUntilClose: Boolean = false,
+    val votedIndices: List<Int> = emptyList()
+) {
+    val totalVotes: Int get() = options.sumOf { it.votes }
+
+    fun resultsVisible(): Boolean = !hideResultsUntilClose || votedIndices.isNotEmpty()
+}
+
+/** Inline-кнопка бота под сообщением. */
+data class BotButton(
+    val text: String = "",
+    val action: String = "",
+    val payload: String = ""
 )

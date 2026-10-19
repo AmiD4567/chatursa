@@ -3,9 +3,13 @@ package com.chatursa.app.ui.auth
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.chatursa.app.AppGraph
+import com.chatursa.app.data.Prefs
 import com.chatursa.app.data.model.User
 import com.chatursa.app.data.network.ApiResult
+import com.chatursa.app.data.network.RetrofitClient
 import com.chatursa.app.data.repository.AuthRepository
+import com.google.gson.Gson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +26,7 @@ data class AuthUiState(
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = AuthRepository()
-    private val prefs = application.getSharedPreferences("chat_ursa", 0)
+    private val prefs get() = Prefs.auth
 
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
@@ -100,41 +104,32 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logout() {
+        val fcmToken = Prefs.fcmToken()
+        val repo = AppGraph.chats
         viewModelScope.launch {
-            try {
-                val fcmToken = prefs.getString("fcm_token", null)
-                if (fcmToken != null) {
-                    com.chatursa.app.data.network.RetrofitClient.apiService
+            if (fcmToken != null) {
+                try {
+                    RetrofitClient.apiService
                         .registerFcmToken(mapOf("token" to fcmToken, "unregister" to "true"))
+                } catch (e: Exception) {
+                    android.util.Log.e("AuthVM", "logout FCM unregister error", e)
                 }
-            } catch (e: Exception) {
-                android.util.Log.e("AuthVM", "logout FCM unregister error", e)
             }
+            repo.disconnect()
         }
-        getApplication<android.app.Application>()
-            .getSharedPreferences("chat_prefs", 0)
-            .edit()
-            .clear()
-            .apply()
-        prefs.edit().clear().apply()
+        Prefs.clearSession()
         _uiState.value = AuthUiState()
     }
 
     private fun getSavedUser(): User? {
-        val json = prefs.getString("user_data", null) ?: return null
+        val json = prefs.getString(Prefs.KEY_USER_DATA, null) ?: return null
         return try {
-            val gson = com.google.gson.Gson()
-            gson.fromJson(json, User::class.java)
+            Gson().fromJson(json, User::class.java)
         } catch (e: Exception) { null }
     }
 
     fun saveUser(user: User) {
-        val gson = com.google.gson.Gson()
-        prefs.edit().putString("user_data", gson.toJson(user)).apply()
-        getApplication<android.app.Application>()
-            .getSharedPreferences("chat_prefs", 0)
-            .edit()
-            .putString("user_id", user.id)
-            .apply()
+        prefs.edit().putString(Prefs.KEY_USER_DATA, Gson().toJson(user)).apply()
+        Prefs.session.edit().putString(Prefs.KEY_USER_ID, user.id).apply()
     }
 }

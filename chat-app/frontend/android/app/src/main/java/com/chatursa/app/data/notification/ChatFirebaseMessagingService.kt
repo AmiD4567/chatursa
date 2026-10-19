@@ -9,6 +9,7 @@ import androidx.core.app.RemoteInput
 import com.chatursa.app.MainActivity
 import com.chatursa.app.R
 import com.chatursa.app.data.network.RetrofitClient
+import com.chatursa.app.data.Prefs
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
@@ -115,10 +116,9 @@ class ChatFirebaseMessagingService : FirebaseMessagingService() {
     }
 
     private fun saveFcmToken(token: String) {
-        val prefs = getSharedPreferences("chat_prefs", MODE_PRIVATE)
-        prefs.edit().putString("fcm_token", token).apply()
+        Prefs.setFcmToken(token)
 
-        val userId = prefs.getString("user_id", null)
+        val userId = Prefs.userId()
         if (userId != null) {
             CoroutineScope(Dispatchers.IO).launch {
                 try {

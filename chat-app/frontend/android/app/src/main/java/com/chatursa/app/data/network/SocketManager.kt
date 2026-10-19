@@ -2,11 +2,14 @@ package com.chatursa.app.data.network
 
 import android.util.Log
 import com.chatursa.app.AppConfig
+import com.chatursa.app.data.model.BotButton
 import com.chatursa.app.data.model.Chat
 import com.chatursa.app.data.model.ChatParticipant
 import com.chatursa.app.data.model.FileData
 import com.chatursa.app.data.model.ForwardedFrom
 import com.chatursa.app.data.model.Message
+import com.chatursa.app.data.model.MessagePoll
+import com.chatursa.app.data.model.PollOption
 import com.chatursa.app.data.model.Reaction
 import com.chatursa.app.data.model.ReplyTo
 import com.chatursa.app.data.model.User
@@ -14,9 +17,9 @@ import io.socket.client.Ack
 import io.socket.client.IO
 import io.socket.client.Socket
 import io.socket.engineio.client.transports.WebSocket
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -28,21 +31,43 @@ sealed class SocketEvent {
     data class OlderMessages(val chatId: String, val messages: List<Message>, val hasMore: Boolean) : SocketEvent()
     data class ChatCreated(val chat: Chat) : SocketEvent()
     data class ChatUpdated(val chat: Chat) : SocketEvent()
+    data class ChatsList(val chats: List<Chat>) : SocketEvent()
     data class UserStatusChanged(val userId: String, val status: String, val lastSeen: String? = null) : SocketEvent()
     data class UserTyping(val chatId: String, val userId: String, val userName: String, val isTyping: Boolean = true) : SocketEvent()
+    data class BotTyping(val chatId: String, val isTyping: Boolean) : SocketEvent()
     data class UsersList(val users: List<User>) : SocketEvent()
-    data class MessageDeleted(val chatId: String, val messageId: String) : SocketEvent()
-    data class MessageEdited(val chatId: String, val messageId: String, val text: String) : SocketEvent()
+    data class MessageDeleted(val chatId: String, val messageId: String, val deletedBy: String? = null, val deletedByName: String? = null) : SocketEvent()
+    data class MessageHidden(val chatId: String, val messageId: String) : SocketEvent()
+    data class MessageEdited(val chatId: String, val messageId: String, val text: String, val editedAt: String? = null) : SocketEvent()
     data class ReactionAdded(val messageId: String, val userId: String, val emoji: String, val userName: String) : SocketEvent()
     data class ReactionRemoved(val messageId: String, val userId: String, val emoji: String) : SocketEvent()
     data class MessagesRead(val chatId: String, val userId: String, val readAt: String? = null) : SocketEvent()
     data class UserProfileUpdated(val userId: String, val username: String, val statusText: String, val fullName: String, val mobilePhone: String, val workPhone: String) : SocketEvent()
     data class UserAvatarUpdated(val userId: String, val avatar: String?) : SocketEvent()
     data class ChatAvatarUpdated(val chatId: String, val avatar: String?, val chat: Chat? = null) : SocketEvent()
-    data class MessagePinned(val chatId: String, val messageId: String, val message: Message? = null) : SocketEvent()
+    data class MessagePinned(val chatId: String, val messageId: String, val message: Message? = null, val pinnedByName: String? = null) : SocketEvent()
     data class MessageUnpinned(val chatId: String, val messageId: String) : SocketEvent()
     data class PinnedMessages(val chatId: String, val messages: List<Message>) : SocketEvent()
+    data class PinFailed(val unpin: Boolean, val message: String) : SocketEvent()
     data class MessageAck(val localId: String, val ok: Boolean, val messageId: String? = null, val error: String? = null) : SocketEvent()
+    data class UserMentioned(val chatId: String, val messageId: String?, val senderName: String, val text: String) : SocketEvent()
+    data class GroupEvent(val chatId: String, val messageId: String?, val text: String, val timestamp: String?) : SocketEvent()
+    data class ParticipantAdded(val chat: Chat?) : SocketEvent()
+    data class ParticipantLeft(val chat: Chat?) : SocketEvent()
+    data class ParticipantRoleChanged(val chat: Chat?) : SocketEvent()
+    data class OwnershipTransferred(val chat: Chat?) : SocketEvent()
+    data class GroupSettingsUpdated(val chat: Chat?) : SocketEvent()
+    data class RemovedFromChat(val chatId: String) : SocketEvent()
+    data class PollVote(val pollId: String, val payload: JSONObject) : SocketEvent()
+    data class UploadError(val message: String, val code: String?) : SocketEvent()
+    data class NewAnnouncement(val payload: JSONObject) : SocketEvent()
+    data class AdminNotification(val type: String, val title: String, val message: String, val requestId: String?) : SocketEvent()
+    data class TaskChanged(val kind: String, val taskId: String?, val task: JSONObject?) : SocketEvent()
+    data class SharedTask(val kind: String, val shareId: String?, val newTaskId: String?) : SocketEvent()
+    data class ScheduledMessageEvent(val kind: String, val id: String?, val chatId: String?, val payload: JSONObject?) : SocketEvent()
+    data class CallIncoming(val callId: String, val callType: String, val fromUserId: String, val fromName: String) : SocketEvent()
+    data class CallEnded(val callId: String, val reason: String) : SocketEvent()
+    data class RtcSignal(val fromUserId: String, val payload: JSONObject) : SocketEvent()
     data class Error(val message: String) : SocketEvent()
     object Disconnected : SocketEvent()
 }
@@ -54,8 +79,11 @@ class SocketManager {
     }
 
     private var socket: Socket? = null
-    private val _events = Channel<SocketEvent>(Channel.BUFFERED)
-    val events: Flow<SocketEvent> = _events.receiveAsFlow()
+    private val _events = MutableSharedFlow<SocketEvent>(
+        replay = 0,
+        extraBufferCapacity = 512
+    )
+    val events: SharedFlow<SocketEvent> = _events.asSharedFlow()
 
     private var currentUserId: String? = null
     private var currentUsername: String? = null
@@ -95,7 +123,7 @@ class SocketManager {
 
             socket?.on(Socket.EVENT_DISCONNECT) {
                 Log.d(TAG, "EVENT_DISCONNECT fired")
-                _events.trySend(SocketEvent.Disconnected)
+                _events.tryEmit(SocketEvent.Disconnected)
             }
 
             socket?.on("reconnect_attempt") { args ->
@@ -122,7 +150,7 @@ class SocketManager {
             socket?.on(Socket.EVENT_CONNECT_ERROR) { args ->
                 val err = if (args.isNotEmpty()) args[0].toString() else "Unknown"
                 Log.e(TAG, "EVENT_CONNECT_ERROR: $err")
-                _events.trySend(SocketEvent.Error("$err"))
+                _events.tryEmit(SocketEvent.Error("$err"))
             }
 
             socket?.on("user_joined_success") { args ->
@@ -136,12 +164,12 @@ class SocketManager {
                             parseChats(data.getJSONArray("chats"), currentUsername)
                         } else emptyList()
                         Log.d(TAG, "Loaded ${chats.size} chats")
-                        _events.trySend(SocketEvent.Connected(pUser, chats))
+                        _events.tryEmit(SocketEvent.Connected(pUser, chats))
                         socket?.emit("get_users")
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "user_joined_success parse error", e)
-                    _events.trySend(SocketEvent.Error("Ошибка данных: ${e.message}"))
+                    _events.tryEmit(SocketEvent.Error("Ошибка данных: ${e.message}"))
                 }
             }
 
@@ -154,7 +182,7 @@ class SocketManager {
                         // созданном другим пользователем) — передаём его для upsert
                         val chatJson = if (data.has("chat") && !data.isNull("chat"))
                             data.getJSONObject("chat") else null
-                        _events.trySend(SocketEvent.NewMessage(
+                        _events.tryEmit(SocketEvent.NewMessage(
                             parseMessage(msgJson),
                             chatJson?.let { parseChat(it, currentUsername) }
                         ))
@@ -174,7 +202,7 @@ class SocketManager {
                         val chatObj = if (data.has("chat") && !data.isNull("chat")) {
                             parseChat(data.getJSONObject("chat"), currentUsername)
                         } else null
-                        _events.trySend(SocketEvent.ChatHistory(chatId, msgs, chatObj, data.optBoolean("hasMore", false)))
+                        _events.tryEmit(SocketEvent.ChatHistory(chatId, msgs, chatObj, data.optBoolean("hasMore", false)))
                     }
                 } catch (e: Exception) { Log.e(TAG, "chat_history parse error", e) }
             }
@@ -184,7 +212,7 @@ class SocketManager {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
                         val chatJson = if (data.has("chat")) data.getJSONObject("chat") else data
-                        _events.trySend(SocketEvent.ChatCreated(parseChat(chatJson, currentUsername)))
+                        _events.tryEmit(SocketEvent.ChatCreated(parseChat(chatJson, currentUsername)))
                     }
                 } catch (e: Exception) { Log.e(TAG, "chat_created parse error", e) }
             }
@@ -194,7 +222,7 @@ class SocketManager {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
                         val chatJson = if (data.has("chat")) data.getJSONObject("chat") else data
-                        _events.trySend(SocketEvent.ChatUpdated(parseChat(chatJson, currentUsername)))
+                        _events.tryEmit(SocketEvent.ChatUpdated(parseChat(chatJson, currentUsername)))
                     }
                 } catch (e: Exception) { Log.e(TAG, "chat_updated parse error", e) }
             }
@@ -203,7 +231,7 @@ class SocketManager {
                 try {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
-                        _events.trySend(SocketEvent.UserStatusChanged(
+                        _events.tryEmit(SocketEvent.UserStatusChanged(
                             data.getString("userId"),
                             data.optString("status", "offline"),
                             data.optString("last_seen", null)?.ifEmpty { null }
@@ -216,7 +244,7 @@ class SocketManager {
                 try {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
-                        _events.trySend(SocketEvent.UserTyping(
+                        _events.tryEmit(SocketEvent.UserTyping(
                             data.getString("chatId"),
                             data.optString("userId", ""),
                             data.optString("username", data.optString("userName", "")),
@@ -231,7 +259,7 @@ class SocketManager {
                     if (args.isNotEmpty()) {
                         val arr = args[0] as JSONArray
                         val users = (0 until arr.length()).map { parseUserListUser(arr.getJSONObject(it)) }
-                        _events.trySend(SocketEvent.UsersList(users))
+                        _events.tryEmit(SocketEvent.UsersList(users))
                     }
                 } catch (e: Exception) { Log.e(TAG, "users_list parse error", e) }
             }
@@ -240,19 +268,36 @@ class SocketManager {
                 try {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
-                        _events.trySend(SocketEvent.MessageDeleted(
-                            data.getString("chatId"), data.getString("messageId")
+                        _events.tryEmit(SocketEvent.MessageDeleted(
+                            data.optString("chatId", data.optString("chat_id", "")),
+                            data.optString("messageId", data.optString("id", "")),
+                            data.optString("deletedBy", data.optString("deleted_by", null))?.ifEmpty { null },
+                            data.optString("deletedByName", null)?.ifEmpty { null }
                         ))
                     }
                 } catch (e: Exception) { Log.e(TAG, "message_deleted parse error", e) }
+            }
+
+            socket?.on("message_hidden") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        _events.tryEmit(SocketEvent.MessageHidden(
+                            data.optString("chatId", ""), data.optString("messageId", "")
+                        ))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "message_hidden parse error", e) }
             }
 
             socket?.on("message_edited") { args ->
                 try {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
-                        _events.trySend(SocketEvent.MessageEdited(
-                            data.getString("chatId"), data.getString("messageId"), data.optString("newText", "")
+                        _events.tryEmit(SocketEvent.MessageEdited(
+                            data.optString("chatId", ""),
+                            data.optString("messageId", ""),
+                            data.optString("newText", ""),
+                            data.optString("editedAt", null)?.ifEmpty { null }
                         ))
                     }
                 } catch (e: Exception) { Log.e(TAG, "message_edited parse error", e) }
@@ -262,7 +307,7 @@ class SocketManager {
                 try {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
-                        _events.trySend(SocketEvent.UserProfileUpdated(
+                        _events.tryEmit(SocketEvent.UserProfileUpdated(
                             data.getString("userId"),
                             data.optString("username", ""),
                             data.optString("status_text", ""),
@@ -278,7 +323,7 @@ class SocketManager {
                 try {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
-                        _events.trySend(SocketEvent.ReactionAdded(
+                        _events.tryEmit(SocketEvent.ReactionAdded(
                             data.getString("messageId"), data.getString("userId"),
                             data.getString("emoji"), data.optString("userName", "")
                         ))
@@ -290,7 +335,7 @@ class SocketManager {
                 try {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
-                        _events.trySend(SocketEvent.ReactionRemoved(
+                        _events.tryEmit(SocketEvent.ReactionRemoved(
                             data.getString("messageId"), data.getString("userId"), data.getString("emoji")
                         ))
                     }
@@ -301,7 +346,7 @@ class SocketManager {
                 try {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
-                        _events.trySend(SocketEvent.MessagesRead(
+                        _events.tryEmit(SocketEvent.MessagesRead(
                             data.getString("chatId"),
                             data.optString("readBy", data.optString("userId", "")),
                             data.optString("readAt", null)?.ifEmpty { null }
@@ -318,7 +363,10 @@ class SocketManager {
                         val messageId = data.optString("messageId", "")
                         val msg = if (data.has("message") && !data.isNull("message"))
                             parseMessage(data.getJSONObject("message")) else null
-                        _events.trySend(SocketEvent.MessagePinned(chatId, messageId, msg))
+                        _events.tryEmit(SocketEvent.MessagePinned(
+                            chatId, messageId, msg,
+                            data.optString("pinnedByName", null)?.ifEmpty { null }
+                        ))
                     }
                 } catch (e: Exception) { Log.e(TAG, "message_pinned parse error", e) }
             }
@@ -327,7 +375,7 @@ class SocketManager {
                 try {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
-                        _events.trySend(SocketEvent.MessageUnpinned(
+                        _events.tryEmit(SocketEvent.MessageUnpinned(
                             data.optString("chatId", ""), data.optString("messageId", "")
                         ))
                     }
@@ -338,7 +386,7 @@ class SocketManager {
                 try {
                     if (args.isNotEmpty()) {
                         val data = args[0] as JSONObject
-                        _events.trySend(SocketEvent.UserAvatarUpdated(
+                        _events.tryEmit(SocketEvent.UserAvatarUpdated(
                             data.getString("userId"),
                             data.optString("avatar", null)?.ifEmpty { null }
                         ))
@@ -352,7 +400,7 @@ class SocketManager {
                         val data = args[0] as JSONObject
                         val chatObj = if (data.has("chat") && !data.isNull("chat"))
                             parseChat(data.getJSONObject("chat"), currentUsername) else null
-                        _events.trySend(SocketEvent.ChatAvatarUpdated(
+                        _events.tryEmit(SocketEvent.ChatAvatarUpdated(
                             data.optString("chatId", ""),
                             data.optString("avatar", null)?.ifEmpty { null },
                             chatObj
@@ -369,16 +417,196 @@ class SocketManager {
                             val arr = data.getJSONArray("messages")
                             (0 until arr.length()).map { parseMessage(arr.getJSONObject(it)) }
                         } else emptyList()
-                        _events.trySend(SocketEvent.PinnedMessages(data.optString("chatId", ""), msgs))
+                        _events.tryEmit(SocketEvent.PinnedMessages(data.optString("chatId", ""), msgs))
                     }
                 } catch (e: Exception) { Log.e(TAG, "pinned_messages_list parse error", e) }
+            }
+
+            socket?.on("chats_list") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        val chats = if (data.has("chats") && !data.isNull("chats")) {
+                            parseChats(data.getJSONArray("chats"), currentUsername)
+                        } else emptyList()
+                        _events.tryEmit(SocketEvent.ChatsList(chats))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "chats_list parse error", e) }
+            }
+
+            socket?.on("bot_typing") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        _events.tryEmit(SocketEvent.BotTyping(
+                            data.optString("chatId", ""), data.optBoolean("isTyping", false)
+                        ))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "bot_typing parse error", e) }
+            }
+
+            socket?.on("user_mentioned") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        _events.tryEmit(SocketEvent.UserMentioned(
+                            data.optString("chatId", ""),
+                            data.optString("messageId", null)?.ifEmpty { null },
+                            data.optString("senderName", ""),
+                            data.optString("text", "")
+                        ))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "user_mentioned parse error", e) }
+            }
+
+            socket?.on("group_event") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        _events.tryEmit(SocketEvent.GroupEvent(
+                            data.optString("chatId", ""),
+                            data.optString("messageId", null)?.ifEmpty { null },
+                            data.optString("text", ""),
+                            data.optString("timestamp", null)?.ifEmpty { null }
+                        ))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "group_event parse error", e) }
+            }
+
+            onChatPayloadEvent("participant_added", SocketEvent::ParticipantAdded)
+            onChatPayloadEvent("participant_left", SocketEvent::ParticipantLeft)
+            onChatPayloadEvent("participant_role_changed", SocketEvent::ParticipantRoleChanged)
+            onChatPayloadEvent("ownership_transferred", SocketEvent::OwnershipTransferred)
+            onChatPayloadEvent("group_settings_updated", SocketEvent::GroupSettingsUpdated)
+
+            socket?.on("removed_from_chat") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        _events.tryEmit(SocketEvent.RemovedFromChat(data.optString("chatId", "")))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "removed_from_chat parse error", e) }
+            }
+
+            socket?.on("poll_vote") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        val poll = data.optJSONObject("poll") ?: data
+                        _events.tryEmit(SocketEvent.PollVote(
+                            poll.optString("id", ""), poll
+                        ))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "poll_vote parse error", e) }
+            }
+
+            socket?.on("upload_error") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        _events.tryEmit(SocketEvent.UploadError(
+                            data.optString("error", "Ошибка загрузки файла"),
+                            data.optString("code", null)?.ifEmpty { null }
+                        ))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "upload_error parse error", e) }
+            }
+
+            socket?.on("pin_error") { args -> emitPinFailure(args, false) }
+            socket?.on("unpin_error") { args -> emitPinFailure(args, true) }
+
+            socket?.on("new_announcement") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        val payload = data.optJSONObject("announcement") ?: data
+                        _events.tryEmit(SocketEvent.NewAnnouncement(payload))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "new_announcement parse error", e) }
+            }
+
+            socket?.on("admin_notification") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        _events.tryEmit(SocketEvent.AdminNotification(
+                            data.optString("type", ""),
+                            data.optString("title", ""),
+                            data.optString("message", ""),
+                            data.optString("requestId", null)?.ifEmpty { null }
+                        ))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "admin_notification parse error", e) }
+            }
+
+            socket?.on("task_created") { args -> emitTaskChange(args, "created") }
+            socket?.on("task_updated") { args -> emitTaskChange(args, "updated") }
+            socket?.on("task_deleted") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        _events.tryEmit(SocketEvent.TaskChanged(
+                            "deleted", data.optString("taskId", ""), null
+                        ))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "task_deleted parse error", e) }
+            }
+
+            onShareEvent("shared_task_received", "received")
+            onShareEvent("shared_task_accepted", "accepted")
+            onShareEvent("shared_task_declined", "declined")
+
+            socket?.on("scheduled_message_created") { args -> emitScheduled("created", args) }
+            socket?.on("scheduled_message_cancelled") { args -> emitScheduled("cancelled", args) }
+            socket?.on("scheduled_message_sent") { args -> emitScheduled("sent", args) }
+            socket?.on("scheduled_message_failed") { args -> emitScheduled("failed", args) }
+
+            socket?.on("call_incoming") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        val from = data.optJSONObject("from")
+                        _events.tryEmit(SocketEvent.CallIncoming(
+                            data.optString("callId", ""),
+                            data.optString("callType", "audio"),
+                            from?.optString("id", "") ?: "",
+                            from?.optString("username", "") ?: ""
+                        ))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "call_incoming parse error", e) }
+            }
+
+            listOf("call_accepted", "call_declined", "call_cancelled", "call_missed", "call_ended")
+                .forEach { evt ->
+                    socket?.on(evt) { args ->
+                        try {
+                            if (args.isNotEmpty()) {
+                                val data = args[0] as JSONObject
+                                _events.tryEmit(SocketEvent.CallEnded(
+                                    data.optString("callId", ""), evt.removePrefix("call_")
+                                ))
+                            }
+                        } catch (e: Exception) { Log.e(TAG, "$evt parse error", e) }
+                    }
+                }
+
+            socket?.on("rtc_signal") { args ->
+                try {
+                    if (args.isNotEmpty()) {
+                        val data = args[0] as JSONObject
+                        _events.tryEmit(SocketEvent.RtcSignal(
+                            data.optString("fromUserId", ""),
+                            data.optJSONObject("payload") ?: JSONObject()
+                        ))
+                    }
+                } catch (e: Exception) { Log.e(TAG, "rtc_signal parse error", e) }
             }
 
             socket?.connect()
             Log.d(TAG, "Socket connect() called")
         } catch (e: Exception) {
             Log.e(TAG, "Error creating socket", e)
-            _events.trySend(SocketEvent.Error("Ошибка: ${e.message}"))
+            _events.tryEmit(SocketEvent.Error("Ошибка: ${e.message}"))
         }
     }
 
@@ -391,11 +619,139 @@ class SocketManager {
         activeUser = null
     }
 
+    private fun onChatPayloadEvent(name: String, wrap: (Chat?) -> SocketEvent) {
+        socket?.on(name) { args ->
+            try {
+                if (args.isNotEmpty()) {
+                    val data = args[0] as JSONObject
+                    val chatJson = data.optJSONObject("chat")
+                    val chat = chatJson?.let { parseChat(it, currentUsername) }
+                    if (chat != null) _events.tryEmit(wrap(chat))
+                    else Log.d(TAG, "$name without chat payload, chatId=${data.optString("chatId", "?")}")
+                }
+            } catch (e: Exception) { Log.e(TAG, "$name parse error", e) }
+        }
+    }
+
+    private fun emitPinFailure(args: Array<out Any?>, unpin: Boolean) {
+        try {
+            if (args.isEmpty()) return
+            val data = args[0]
+            val text = when (data) {
+                is JSONObject -> data.optString("error", "Не удалось изменить закрепление")
+                else -> data?.toString().orEmpty().ifBlank { "Не удалось изменить закрепление" }
+            }
+            _events.tryEmit(SocketEvent.PinFailed(unpin, text))
+        } catch (e: Exception) { Log.e(TAG, "pin_error parse error", e) }
+    }
+
+    private fun emitTaskChange(args: Array<out Any?>, kind: String) {
+        try {
+            if (args.isEmpty()) return
+            val data = args[0] as JSONObject
+            _events.tryEmit(SocketEvent.TaskChanged(
+                kind,
+                data.optString("taskId", data.optJSONObject("task")?.optString("id", "") ?: ""),
+                data.optJSONObject("task")
+            ))
+        } catch (e: Exception) { Log.e(TAG, "task_$kind parse error", e) }
+    }
+
+    private fun onShareEvent(name: String, kind: String) {
+        socket?.on(name) { args ->
+            try {
+                if (args.isNotEmpty()) {
+                    val data = args[0] as JSONObject
+                    _events.tryEmit(SocketEvent.SharedTask(
+                        kind,
+                        data.optString("shareId", null)?.ifEmpty { null },
+                        data.optString("new_task_id", data.optString("newTaskId", null))?.ifEmpty { null }
+                    ))
+                }
+            } catch (e: Exception) { Log.e(TAG, "$name parse error", e) }
+        }
+    }
+
+    private fun emitScheduled(kind: String, args: Array<out Any?>) {
+        try {
+            if (args.isEmpty()) return
+            val data = args[0] as JSONObject
+            _events.tryEmit(SocketEvent.ScheduledMessageEvent(
+                kind,
+                data.optString("id", null)?.ifEmpty { null },
+                data.optString("chatId", null)?.ifEmpty { null },
+                data.optJSONObject("item")
+            ))
+        } catch (e: Exception) { Log.e(TAG, "scheduled_message_$kind parse error", e) }
+    }
+
+    fun getChats() {
+        socket?.emit("get_chats")
+    }
+
+    fun unhideChat(chatId: String) {
+        socket?.emit("unhide_chat", JSONObject().apply { put("chatId", chatId) })
+    }
+
+    fun reportActivity() {
+        socket?.emit("user_activity")
+    }
+
+    fun wikiShare(articleId: String, articleTitle: String, targetUserId: String) {
+        socket?.emit("wiki_share", JSONObject().apply {
+            put("articleId", articleId)
+            put("articleTitle", articleTitle)
+            put("targetUserId", targetUserId)
+        })
+    }
+
+    fun callInvite(targetUserId: String, callType: String, ack: (Map<String, Any?>) -> Unit) {
+        socket?.emit("call_invite", JSONObject().apply {
+            put("targetUserId", targetUserId)
+            put("callType", callType)
+        }, Ack { args ->
+            val data = args.getOrNull(0) as? JSONObject
+            ack(
+                mapOf(
+                    "ok" to (data?.optBoolean("ok", false) ?: false),
+                    "callId" to data?.optString("callId", null),
+                    "reason" to data?.optString("reason", null)
+                )
+            )
+        })
+    }
+
+    fun callAccept(callId: String) = socket?.emit("call_accept", JSONObject().apply { put("callId", callId) })
+
+    fun callDecline(callId: String) = socket?.emit("call_decline", JSONObject().apply { put("callId", callId) })
+
+    fun callCancel(callId: String) = socket?.emit("call_cancel", JSONObject().apply { put("callId", callId) })
+
+    fun callHangup(callId: String) = socket?.emit("call_hangup", JSONObject().apply { put("callId", callId) })
+
+    fun rtcRelay(toUserId: String, payload: JSONObject) {
+        socket?.emit("rtc_relay", JSONObject().apply {
+            put("toUserId", toUserId)
+            put("payload", payload)
+        })
+    }
+
     fun joinChat(chatId: String) {
         socket?.emit("join_chat", chatId)
     }
 
-    fun sendMessage(chatId: String, text: String, replyTo: String? = null, file: JSONObject? = null, localId: String? = null, expiresAt: String? = null) {
+    fun sendMessage(
+        chatId: String,
+        text: String,
+        replyTo: JSONObject? = null,
+        file: JSONObject? = null,
+        localId: String? = null,
+        expiresAt: String? = null,
+        forwardedFrom: JSONObject? = null,
+        e2ee: Boolean = false,
+        e2eeNonce: String? = null,
+        e2eeEphemeral: JSONObject? = null
+    ) {
         val payload = JSONObject().apply {
             put("chatId", chatId)
             put("senderId", currentUserId)
@@ -403,6 +759,12 @@ class SocketManager {
             if (replyTo != null) put("replyTo", replyTo)
             if (file != null) put("file", file)
             if (expiresAt != null) put("expiresAt", expiresAt)
+            if (forwardedFrom != null) put("forwardedFrom", forwardedFrom)
+            if (e2ee) {
+                put("e2ee", true)
+                if (e2eeNonce != null) put("e2ee_nonce", e2eeNonce)
+                if (e2eeEphemeral != null) put("e2ee_ephemeral", e2eeEphemeral)
+            }
         }
         if (localId == null) {
             socket?.emit("send_message", payload)
@@ -411,13 +773,13 @@ class SocketManager {
                 try {
                     val data = args.getOrNull(0) as? JSONObject
                     val ok = data?.optBoolean("ok", false) ?: false
-                    _events.trySend(SocketEvent.MessageAck(
+                    _events.tryEmit(SocketEvent.MessageAck(
                         localId, ok,
                         data?.optString("messageId", null)?.ifEmpty { null },
                         data?.optString("error", null)?.ifEmpty { null }
                     ))
                 } catch (e: Exception) {
-                    _events.trySend(SocketEvent.MessageAck(localId, false, null, e.message))
+                    _events.tryEmit(SocketEvent.MessageAck(localId, false, null, e.message))
                 }
             })
         }
@@ -436,10 +798,10 @@ class SocketManager {
                     val arr = data.getJSONArray("messages")
                     (0 until arr.length()).map { parseMessage(arr.getJSONObject(it)) }
                 } else emptyList()
-                _events.trySend(SocketEvent.OlderMessages(chatId, msgs, data.optBoolean("hasMore", false)))
+                _events.tryEmit(SocketEvent.OlderMessages(chatId, msgs, data.optBoolean("hasMore", false)))
             } catch (e: Exception) {
                 Log.e(TAG, "get_messages_before ack error", e)
-                _events.trySend(SocketEvent.OlderMessages(chatId, emptyList(), false))
+                _events.tryEmit(SocketEvent.OlderMessages(chatId, emptyList(), false))
             }
         })
     }
@@ -448,11 +810,10 @@ class SocketManager {
         socket?.emit("get_pinned_messages", JSONObject().apply { put("chatId", chatId) })
     }
 
-    fun markRead(chatId: String, messageIds: List<String>) {
+    fun markRead(chatId: String) {
         socket?.emit("mark_read", JSONObject().apply {
             put("chatId", chatId)
             put("userId", currentUserId)
-            put("messageIds", JSONArray(messageIds))
         })
     }
 
@@ -541,8 +902,14 @@ class SocketManager {
         statusText = json.optString("status_text", null)?.ifEmpty { null },
         status = json.optString("status", "offline"),
         mobilePhone = json.optString("mobile_phone", null)?.ifEmpty { null },
+        workPhone = json.optString("work_phone", null)?.ifEmpty { null },
+        birthDate = json.optString("birth_date", null)?.ifEmpty { null },
         about = json.optString("about", null)?.ifEmpty { null },
-        lastSeen = json.optString("last_seen", null)?.ifEmpty { null }
+        lastSeen = json.optString("last_seen", null)?.ifEmpty { null },
+        isAdmin = json.optBoolean("is_admin", false) || json.optInt("is_admin", 0) == 1,
+        canEditWiki = json.optBoolean("can_edit_wiki", false) || json.optInt("can_edit_wiki", 0) == 1,
+        canBookMeetingRoom = json.optBoolean("can_book_meeting_room", false) ||
+            json.optInt("can_book_meeting_room", 0) == 1
     )
 
     private fun parseChat(json: JSONObject, opUsername: String? = null): Chat {
@@ -714,7 +1081,76 @@ class SocketManager {
             isPinned = json.optBoolean("isPinned", json.optBoolean("is_pinned", false)),
             isSystem = json.optBoolean("isSystem", json.optBoolean("is_system", false)),
             expiresAt = json.optString("expiresAt", json.optString("expires_at", null))?.ifEmpty { null },
-            replyCount = json.optInt("replyCount", json.optInt("reply_count", 0))
+            replyCount = json.optInt("replyCount", json.optInt("reply_count", 0)),
+            poll = json.optJSONObject("poll")?.let { parsePoll(it) },
+            buttons = parseButtons(json)
         )
+    }
+
+    private fun parsePoll(json: JSONObject): MessagePoll {
+        val options = mutableListOf<PollOption>()
+        val raw = json.optJSONArray("options")
+        if (raw != null) {
+            for (i in 0 until raw.length()) {
+                when (val item = raw.get(i)) {
+                    is JSONObject -> options.add(
+                        PollOption(
+                            index = item.optInt("index", i),
+                            text = item.optString("text", ""),
+                            votes = item.optInt("votes", item.optInt("count", 0))
+                        )
+                    )
+                    is String -> options.add(PollOption(index = i, text = item))
+                    else -> Unit
+                }
+            }
+        }
+
+        val voted = mutableListOf<Int>()
+        json.optJSONArray("votedIndices")?.let { arr ->
+            for (i in 0 until arr.length()) voted.add(arr.optInt(i, -1))
+        }
+
+        return MessagePoll(
+            id = json.optString("id", ""),
+            question = json.optString("question", ""),
+            options = options,
+            isAnonymous = json.optBoolean("isAnonymous", json.optBoolean("is_anonymous", false)),
+            allowsMultiple = json.optBoolean("allowsMultiple", json.optBoolean("allows_multiple", false)),
+            closesAt = json.optString("closesAt", json.optString("closes_at", null))?.ifEmpty { null },
+            hideResultsUntilClose = json.optBoolean(
+                "hideResultsUntilClose",
+                json.optBoolean("hide_results_until_close", false)
+            ),
+            votedIndices = voted
+        )
+    }
+
+    private fun parseButtons(json: JSONObject): List<BotButton> {
+        val raw = json.opt("buttons") ?: return emptyList()
+        return try {
+            when (raw) {
+                is JSONArray -> (0 until raw.length()).mapNotNull { i ->
+                    val b = raw.optJSONObject(i) ?: return@mapNotNull null
+                    BotButton(
+                        text = b.optString("text", ""),
+                        action = b.optString("action", ""),
+                        payload = b.optString("payload", b.optString("data", ""))
+                    )
+                }
+                is JSONObject -> raw.keys().asSequence().map { key ->
+                    val b = raw.optJSONObject(key)
+                    BotButton(
+                        text = b?.optString("text", key) ?: key,
+                        action = b?.optString("action", key) ?: key,
+                        payload = b?.optString("payload", "") ?: ""
+                    )
+                }.toList()
+                else -> emptyList()
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "buttons parse error", e)
+            emptyList()
+        }
     }
 }

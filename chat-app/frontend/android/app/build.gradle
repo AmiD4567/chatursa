@@ -2,8 +2,28 @@ plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
     id 'org.jetbrains.kotlin.plugin.compose'
+    id 'com.google.devtools.ksp'
     id 'com.google.gms.google-services'
 }
+
+// Пароли подписи читаются из keystore.properties (в .gitignore) или переменных
+// окружения. Значения по умолчанию оставлены как последний фолбэк, чтобы сборка
+// не падала на машинах без локального конфига.
+def signingProps = new Properties()
+def signingPropsFile = rootProject.file("keystore.properties")
+if (signingPropsFile.exists()) {
+    signingPropsFile.withInputStream { signingProps.load(it) }
+}
+
+def signingValue = { String gradleKey, String envKey, String fallback ->
+    def fromProps = signingProps.getProperty(gradleKey)
+    if (fromProps) return fromProps
+    def fromEnv = System.getenv(envKey)
+    if (fromEnv) return fromEnv
+    return fallback
+}
+
+def releaseStoreFile = signingValue("storeFile", "CHATURSA_STORE_FILE", "my-release-key.jks")
 
 android {
     namespace = "com.chatursa.app"
@@ -13,16 +33,16 @@ android {
         applicationId "com.chatursa.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 15
-        versionName "1.24"
+        versionCode 17
+        versionName "1.25"
     }
 
     signingConfigs {
         release {
-            storeFile file("my-release-key.jks")
-            storePassword "android"
-            keyAlias "my-key-alias"
-            keyPassword "android"
+            storeFile file(releaseStoreFile)
+            storePassword signingValue("storePassword", "CHATURSA_STORE_PASSWORD", "android")
+            keyAlias signingValue("keyAlias", "CHATURSA_KEY_ALIAS", "my-key-alias")
+            keyPassword signingValue("keyPassword", "CHATURSA_KEY_PASSWORD", "android")
         }
     }
 
@@ -32,7 +52,8 @@ android {
         }
         release {
             signingConfig signingConfigs.release
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -52,6 +73,13 @@ android {
 
     buildFeatures {
         compose true
+        buildConfig true
+    }
+
+    packaging {
+        resources {
+            excludes += ['META-INF/*.kotlin_module', 'META-INF/DEPENDENCIES']
+        }
     }
 }
 
@@ -95,24 +123,20 @@ dependencies {
     implementation "androidx.lifecycle:lifecycle-process:2.8.7"
     implementation "androidx.fragment:fragment-ktx:1.8.9"
 
+    // Видео и аудио в чате
+    implementation "androidx.media3:media3-exoplayer:$media3Version"
+    implementation "androidx.media3:media3-ui:$media3Version"
+
+    // Оффлайн-кэш сообщений, чатов и outbox
+    implementation "androidx.room:room-runtime:$androidxRoomVersion"
+    implementation "androidx.room:room-ktx:$androidxRoomVersion"
+    ksp "androidx.room:room-compiler:$androidxRoomVersion"
+
+    // Анимированные .tgs стикеры
+    implementation "com.airbnb.android:lottie-compose:$lottieVersion"
+
     testImplementation "junit:junit:$junitVersion"
+    testImplementation "org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

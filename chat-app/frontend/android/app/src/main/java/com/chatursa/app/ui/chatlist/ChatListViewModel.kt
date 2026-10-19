@@ -3,24 +3,17 @@ package com.chatursa.app.ui.chatlist
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.chatursa.app.AppConfig
+import com.chatursa.app.AppGraph
 import com.chatursa.app.data.model.Chat
-import com.chatursa.app.data.model.Message
 import com.chatursa.app.data.model.User
+import com.chatursa.app.data.network.ChatActionsRepository
 import com.chatursa.app.data.network.SocketEvent
-import com.chatursa.app.data.network.SocketManager
-import com.chatursa.app.data.notification.NotificationHelper
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import com.chatursa.app.data.repository.ChatRepository
+import com.chatursa.app.data.repository.ConnectionState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.util.concurrent.TimeUnit
 
 data class ChatListUiState(
     val chats: List<Chat> = emptyList(),
@@ -31,199 +24,71 @@ data class ChatListUiState(
     val error: String? = null,
     val searchQuery: String = "",
     val typingUsers: Map<String, List<String>> = emptyMap(),
-    val createdChatId: String? = null,
     val pendingDeleteChat: Chat? = null
 )
 
 class ChatListViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val socketManager = SocketManager()
-    private val chatActions = com.chatursa.app.data.network.ChatActionsRepository()
+    private val repo: ChatRepository = AppGraph.chats
+    private val chatActions = ChatActionsRepository()
 
     private val _uiState = MutableStateFlow(ChatListUiState())
     val uiState: StateFlow<ChatListUiState> = _uiState.asStateFlow()
 
-    private var collectJob: Job? = null
-    private var isConnecting = false
+    private val _createdChatId = MutableStateFlow<String?>(null)
+
+    val createdChatId: StateFlow<String?> = _createdChatId.asStateFlow()
+
     var pendingDeleteChat: Chat?
         get() = _uiState.value.pendingDeleteChat
         set(value) { _uiState.value = _uiState.value.copy(pendingDeleteChat = value) }
 
-    fun connect(user: User) {
-        if (isConnecting || _uiState.value.isConnected) {
-            if (_uiState.value.currentUser?.id == user.id) return
-        }
-
-        isConnecting = true
-        _uiState.value = ChatListUiState(
-            currentUser = user,
-            isConnecting = true
-        )
-
-        socketManager.connect(user)
-        startCollecting()
-
+    init {
         viewModelScope.launch {
-            delay(20000)
-            if (isConnecting && !_uiState.value.isConnected) {
-                isConnecting = false
+            repo.chats.collect { chats -> _uiState.value = _uiState.value.copy(chats = chats) }
+        }
+        viewModelScope.launch {
+            repo.users.collect { users -> _uiState.value = _uiState.value.copy(users = users) }
+        }
+        viewModelScope.launch {
+            repo.currentUser.collect { u -> _uiState.value = _uiState.value.copy(currentUser = u) }
+        }
+        viewModelScope.launch {
+            repo.typingUsers.collect { t -> _uiState.value = _uiState.value.copy(typingUsers = t) }
+        }
+        viewModelScope.launch {
+            repo.connection.collect { state ->
                 _uiState.value = _uiState.value.copy(
-                    isConnecting = false,
-                    error = "Таймаут подключения к ${com.chatursa.app.AppConfig.SERVER_URL}\n" +
-                            "Проверьте:\n" +
-                            "• Сервер запущен на этом IP\n" +
-                            "• Телефон в той же WiFi сети\n" +
-                            "• Нет блокировки антивирусом/файрволом",
-                    isConnected = false
+                    isConnected = state == ConnectionState.Connected,
+                    isConnecting = state == ConnectionState.Connecting
                 )
             }
         }
-    }
-
-    private fun startCollecting() {
-        collectJob?.cancel()
-        collectJob = viewModelScope.launch {
-            socketManager.events.collect { event ->
-                when (event) {
-                    is SocketEvent.Connected -> {
-                        isConnecting = false
-                        _uiState.value = _uiState.value.copy(
-                            currentUser = event.user,
-                            chats = event.chats.distinctBy { it.id }.sortedForList(),
-                            isConnected = true,
-                            isConnecting = false
-                        )
-                        socketManager.getUsers()
-                    }
-                    is SocketEvent.Error -> {
-                        isConnecting = false
-                        _uiState.value = _uiState.value.copy(
-                            error = event.message,
-                            isConnecting = false,
-                            isConnected = false
-                        )
-                    }
-                    is SocketEvent.NewMessage -> {
-                        val currentUser = _uiState.value.currentUser
-                        if (event.message.senderId != currentUser?.id) {
-                            NotificationHelper.playNotificationSound(getApplication())
-                        }
-                        updateChatWithNewMessage(event.message, event.chat)
-                    }
-                    is SocketEvent.ChatCreated -> {
-                        val chats = (listOf(event.chat) + _uiState.value.chats).distinctBy { it.id }.sortedForList()
-                        _uiState.value = _uiState.value.copy(chats = chats, createdChatId = event.chat.id)
-                    }
-                    is SocketEvent.ChatUpdated -> {
-                        // Чат может быть незнаком: первое сообщение в direct-чате,
-                        // созданном другим пользователем, — добавляем его в список
-                        val exists = _uiState.value.chats.any { it.id == event.chat.id }
-                        val updatedChats = if (!exists) {
-                            (listOf(event.chat) + _uiState.value.chats).distinctBy { it.id }.sortedForList()
-                        } else {
-                            _uiState.value.chats.map { chat ->
-                                if (chat.id == event.chat.id) {
-                                    chat.copy(
-                                        lastMessage = event.chat.lastMessage ?: chat.lastMessage,
-                                        lastActivity = event.chat.lastMessage?.timestamp ?: chat.lastActivity,
-                                        unreadCount = maxOf(chat.unreadCount, event.chat.unreadCount)
-                                    )
-                                } else chat
-                            }
-                        }
-                        _uiState.value = _uiState.value.copy(chats = updatedChats)
-                    }
-                    is SocketEvent.UserStatusChanged -> {
-                        val updatedChats = _uiState.value.chats.map { chat ->
-                            if (chat.participants.contains(event.userId) || chat.createdBy == event.userId) {
-                                chat.copy(
-                                    isOnline = event.status == "online",
-                                    lastSeen = if (event.status == "online") null
-                                        else (event.lastSeen ?: chat.lastSeen)
-                                )
-                            } else chat
-                        }
-                        _uiState.value = _uiState.value.copy(chats = updatedChats)
-                    }
-                    is SocketEvent.UserTyping -> {
-                        updateTypingUser(event.chatId, event.userName)
-                    }
-                    is SocketEvent.UsersList -> {
-                        _uiState.value = _uiState.value.copy(users = event.users.distinctBy { it.id })
-                    }
-                    is SocketEvent.MessageDeleted -> {
-                        val updatedChats = _uiState.value.chats.map { chat ->
-                            if (chat.id == event.chatId && chat.lastMessage?.id == event.messageId) {
-                                chat.copy(lastMessage = null)
-                            } else chat
-                        }
-                        _uiState.value = _uiState.value.copy(chats = updatedChats)
-                    }
-                    is SocketEvent.MessageEdited -> {
-                        val updatedChats = _uiState.value.chats.map { chat ->
-                            if (chat.id == event.chatId && chat.lastMessage?.id == event.messageId) {
-                                chat.copy(lastMessage = chat.lastMessage?.copy(
-                                    text = event.text, edited = true
-                                ))
-                            } else chat
-                        }
-                        _uiState.value = _uiState.value.copy(chats = updatedChats)
-                    }
-                    is SocketEvent.UserProfileUpdated -> {
-                        _uiState.value = _uiState.value.copy(
-                            users = _uiState.value.users.map { u ->
-                                if (u.id == event.userId) u.copy(
-                                    username = event.username.ifBlank { u.username },
-                                    statusText = event.statusText.ifEmpty { null },
-                                    fullName = event.fullName.ifEmpty { null },
-                                    mobilePhone = event.mobilePhone.ifEmpty { null }
-                                ) else u
-                            }
-                        )
-                    }
-                    is SocketEvent.UserAvatarUpdated -> {
-                        val changedName = _uiState.value.users.find { it.id == event.userId }?.username
-                        _uiState.value = _uiState.value.copy(
-                            users = _uiState.value.users.map { u ->
-                                if (u.id == event.userId) u.copy(avatar = event.avatar) else u
-                            },
-                            chats = _uiState.value.chats.map { c ->
-                                if (c.type == "direct" && changedName != null &&
-                                    c.participants.any { it.equals(changedName, ignoreCase = true) }
-                                ) c.copy(avatar = event.avatar) else c
-                            }
-                        )
-                    }
-                    is SocketEvent.ChatAvatarUpdated -> {
-                        _uiState.value = _uiState.value.copy(
-                            chats = _uiState.value.chats.map { c ->
-                                if (c.id == event.chatId) (event.chat ?: c.copy(avatar = event.avatar)) else c
-                            }
-                        )
-                    }
-                    is SocketEvent.Disconnected -> {
-                        _uiState.value = _uiState.value.copy(isConnected = false)
-                    }
-                    else -> {}
+        viewModelScope.launch {
+            repo.lastError.collect { e -> _uiState.value = _uiState.value.copy(error = e) }
+        }
+        viewModelScope.launch {
+            repo.events.collect { event ->
+                if (event is SocketEvent.ChatCreated) {
+                    _createdChatId.value = event.chat.id
                 }
             }
         }
     }
 
-    fun disconnect() {
-        collectJob?.cancel()
-        socketManager.disconnect()
-        isConnecting = false
-        _uiState.value = ChatListUiState()
-    }
+    fun connect(user: User) = repo.connect(user)
 
-    fun joinChat(chatId: String) {
-        socketManager.joinChat(chatId)
-    }
+    fun disconnect() = repo.disconnect()
 
-    fun refreshUsers() {
-        socketManager.getUsers()
-    }
+    fun refresh() = repo.refresh()
+
+    fun clearError() = repo.clearError()
+
+    fun joinChat(chatId: String) = repo.connected.joinChat(chatId)
+
+    fun refreshUsers() = repo.connected.getUsers()
+
+    fun refreshChats() = repo.connected.getChats()
 
     fun searchChats(query: String) {
         _uiState.value = _uiState.value.copy(searchQuery = query)
@@ -235,159 +100,97 @@ class ChatListViewModel(application: Application) : AndroidViewModel(application
 
         return _uiState.value.chats.filter { chat ->
             chat.name.lowercase().contains(query) ||
-            chat.lastMessage?.text?.lowercase()?.contains(query) == true
+                chat.lastMessage?.text?.lowercase()?.contains(query) == true
         }
     }
 
     fun deleteChat(chatId: String) {
         val userId = _uiState.value.currentUser?.id ?: return
-        _uiState.value = _uiState.value.copy(chats = _uiState.value.chats.filter { it.id != chatId })
+        repo.removeChat(chatId)
         viewModelScope.launch { chatActions.delete(chatId, userId) }
     }
 
     fun togglePin(chat: Chat) {
         val userId = _uiState.value.currentUser?.id ?: return
         val newValue = !chat.pinned
-        _uiState.value = _uiState.value.copy(
-            chats = _uiState.value.chats.map {
-                if (it.id == chat.id) it.copy(pinned = newValue) else it
-            }.sortedForList()
-        )
+        repo.setPinned(chat.id, newValue)
         viewModelScope.launch { chatActions.setPinned(chat.id, userId, newValue) }
     }
 
     fun toggleMute(chat: Chat) {
         val userId = _uiState.value.currentUser?.id ?: return
         val newValue = !chat.muted
-        _uiState.value = _uiState.value.copy(
-            chats = _uiState.value.chats.map {
-                if (it.id == chat.id) it.copy(muted = newValue) else it
-            }
-        )
+        repo.setMuted(chat.id, newValue)
         viewModelScope.launch { chatActions.setMuted(chat.id, userId, newValue) }
     }
 
     fun markUnread(chat: Chat) {
         val userId = _uiState.value.currentUser?.id ?: return
-        _uiState.value = _uiState.value.copy(
-            chats = _uiState.value.chats.map {
-                if (it.id == chat.id) it.copy(unreadCount = maxOf(1, it.unreadCount)) else it
-            }
-        )
+        repo.setUnreadCount(chat.id, 1)
         viewModelScope.launch { chatActions.setUnread(chat.id, userId, true) }
     }
 
     fun clearChat(chat: Chat) {
         val userId = _uiState.value.currentUser?.id ?: return
-        _uiState.value = _uiState.value.copy(
-            chats = _uiState.value.chats.map {
-                if (it.id == chat.id) it.copy(lastMessage = null, unreadCount = 0) else it
-            }
-        )
+        repo.clearLastMessage(chat.id)
         viewModelScope.launch { chatActions.clear(chat.id, userId) }
     }
 
     fun leaveChat(chat: Chat) {
         val userId = _uiState.value.currentUser?.id ?: return
-        _uiState.value = _uiState.value.copy(chats = _uiState.value.chats.filter { it.id != chat.id })
+        repo.removeChat(chat.id)
         viewModelScope.launch { chatActions.leave(chat.id, userId) }
     }
 
-    fun resetUnread(chatId: String) {
-        if (_uiState.value.chats.none { it.id == chatId && it.unreadCount > 0 }) return
-        _uiState.value = _uiState.value.copy(
-            chats = _uiState.value.chats.map {
-                if (it.id == chatId) it.copy(unreadCount = 0) else it
-            }
-        )
+    fun hideChat(chat: Chat) {
+        val userId = _uiState.value.currentUser?.id ?: return
+        repo.removeChat(chat.id)
+        viewModelScope.launch { chatActions.hide(chat.id, userId) }
     }
+
+    fun resetUnread(chatId: String) = repo.resetUnread(chatId)
 
     fun cancelDeleteChat() {
         _uiState.value = _uiState.value.copy(pendingDeleteChat = null)
     }
 
-    private fun List<Chat>.sortedForList(): List<Chat> = sortedWith(
-        compareByDescending<Chat> { it.pinned }
-            .thenByDescending { it.lastMessage?.timestamp ?: it.lastActivity ?: "" }
-    )
-
-    private fun updateChatWithNewMessage(message: Message, incomingChat: Chat? = null) {
-        val myId = _uiState.value.currentUser?.id
-        val exists = _uiState.value.chats.any { it.id == message.chatId }
-
-        // Незнакомый чат (первое сообщение в direct-чате от другого пользователя) — добавляем
-        if (!exists && incomingChat != null) {
-            val chats = (listOf(incomingChat.copy(lastMessage = message, lastActivity = message.timestamp)) +
-                _uiState.value.chats).distinctBy { it.id }
-            _uiState.value = _uiState.value.copy(chats = chats)
-            return
-        }
-
-        val updatedChats = _uiState.value.chats.map { chat ->
-            if (chat.id == message.chatId) {
-                chat.copy(
-                    lastMessage = message,
-                    lastActivity = message.timestamp,
-                    unreadCount = if (message.senderId != myId)
-                        chat.unreadCount + 1 else chat.unreadCount
-                )
-            } else chat
-        }.sortedForList()
-
-        _uiState.value = _uiState.value.copy(chats = updatedChats)
-    }
-
-    private fun updateTypingUser(chatId: String, userName: String) {
-        val current = _uiState.value.typingUsers.toMutableMap()
-        val list = current.getOrDefault(chatId, emptyList()).toMutableList()
-        if (!list.contains(userName)) {
-            list.add(userName)
-            current[chatId] = list
-            _uiState.value = _uiState.value.copy(typingUsers = current)
-            viewModelScope.launch {
-                delay(3000)
-                val updated = _uiState.value.typingUsers.toMutableMap()
-                updated[chatId] = updated[chatId]?.filter { it != userName } ?: emptyList()
-                _uiState.value = _uiState.value.copy(typingUsers = updated)
-            }
-        }
-    }
-
-    fun createChat(userId: String, type: String = "direct") {
+    fun createChat(userId: String) {
         val currentUser = _uiState.value.currentUser ?: return
         val targetUser = _uiState.value.users.find { it.id == userId } ?: return
-        val targetUsername = targetUser.username
-        val existing = _uiState.value.chats.find { chat ->
-            if (chat.type != "direct") return@find false
-            when {
-                chat.participantsDetails.isNotEmpty() -> {
-                    val ids = chat.participantsDetails.map { it.id }
-                    ids.contains(currentUser.id) && ids.contains(userId)
-                }
-                else -> chat.participants.contains(targetUsername) &&
-                    chat.participants.contains(currentUser.username)
-            }
-        }
+        val existing = findExistingDirect(currentUser.id, targetUser)
         if (existing != null) {
-            _uiState.value = _uiState.value.copy(createdChatId = existing.id)
+            _createdChatId.value = existing
             return
         }
-        socketManager.createChat(listOf(targetUsername), type)
+        repo.connected.createChat(listOf(targetUser.username), "direct")
+    }
+
+    fun createGroup(name: String, participantIds: List<String>) {
+        val participants = participantIds
+            .mapNotNull { id -> _uiState.value.users.find { it.id == id }?.username }
+            .distinct()
+        if (participants.isEmpty()) return
+        repo.connected.createChat(participants, "group", name.trim().ifBlank { "Новая группа" })
     }
 
     fun resetCreatedChatId() {
-        _uiState.value = _uiState.value.copy(createdChatId = null)
+        _createdChatId.value = null
     }
 
-    fun refresh() {
-        val user = _uiState.value.currentUser ?: return
-        disconnect()
-        connect(user)
-    }
+    private fun findExistingDirect(myId: String, target: User): String? =
+        _uiState.value.chats.firstOrNull { chat ->
+            if (chat.type != "direct") return@firstOrNull false
+            if (chat.participantsDetails.isNotEmpty()) {
+                val ids = chat.participantsDetails.map { it.id }
+                ids.contains(myId) && ids.contains(target.id)
+            } else {
+                chat.participants.contains(target.username) &&
+                    chat.participants.contains(_uiState.value.currentUser?.username.orEmpty())
+            }
+        }?.id
 
     override fun onCleared() {
         super.onCleared()
-        collectJob?.cancel()
-        socketManager.disconnect()
+        repo.clearError()
     }
 }

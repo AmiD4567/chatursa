@@ -17,6 +17,7 @@ import java.io.StringWriter
 class ChatUrsaApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        AppGraph.init(this)
         installCrashHandler()
         createNotificationChannels()
         setupImageLoader()

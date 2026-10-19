@@ -118,11 +118,11 @@ fun ChatScreen(
     }
 
     val fileUploadLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.uploadAndSendFile(context, uri)
-        }
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris ->
+        if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
+        val reply = viewModel.uiState.value.replyToMessage
+        viewModel.uploadAndSendFiles(context, uris, reply)
     }
 
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -483,6 +483,28 @@ fun ChatScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            IconButton(onClick = {
+                                if (uiState.pinnedMessages.size > 1) {
+                                    viewModel.cyclePinnedMessage()
+                                } else {
+                                    viewModel.jumpToMessage(pinned.id)
+                                }
+                            }) {
+                                if (uiState.pinnedMessages.size > 1) {
+                                    Text(
+                                        text = "${uiState.pinnedMessages.size} закреплено",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.ArrowUpward,
+                                        "К сообщению",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             IconButton(onClick = { viewModel.unpinCurrent() }) {
                                 Icon(Icons.Default.Close, "Открепить", tint = TextSecondary, modifier = Modifier.size(18.dp))
                             }
@@ -650,11 +672,32 @@ fun ChatScreen(
                                             Text("Редактировать")
                                         }
                                     }
-                                    Surface(onClick = { viewModel.deleteMessage(ctxMsg) }) {
+                                }
+                                Surface(onClick = { viewModel.deleteMessage(ctxMsg); viewModel.hideContextMenu() }) {
+                                    Row(modifier = Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Delete, null, tint = Color.Red, modifier = Modifier.size(20.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Удалить у меня", color = Color.Red)
+                                    }
+                                }
+                                if (viewModel.canDeleteForEveryone(ctxMsg)) {
+                                    Surface(onClick = {
+                                        viewModel.deleteForEveryone(ctxMsg)
+                                        viewModel.hideContextMenu()
+                                    }) {
                                         Row(modifier = Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Default.Delete, null, tint = Color.Red, modifier = Modifier.size(20.dp))
+                                            Icon(Icons.Default.DeleteForever, null, tint = Color.Red, modifier = Modifier.size(20.dp))
                                             Spacer(modifier = Modifier.width(8.dp))
-                                            Text("Удалить", color = Color.Red)
+                                            Text("Удалить у всех", color = Color.Red)
+                                        }
+                                    }
+                                }
+                                if (ctxMsg.replyCount > 0) {
+                                    Surface(onClick = { viewModel.openThread(ctxMsg); viewModel.hideContextMenu() }) {
+                                        Row(modifier = Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Default.Forum, null, tint = Purple500, modifier = Modifier.size(20.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Обсуждение (${ctxMsg.replyCount})")
                                         }
                                     }
                                 }
@@ -711,6 +754,38 @@ fun ChatScreen(
                     )
                 }
 
+                if (uiState.showPollCreator) {
+                    PollCreatorDialog(
+                        onCreate = { q, opts, anon, multi ->
+                            viewModel.createPoll(q, opts, anon, multi)
+                        },
+                        onDismiss = { viewModel.hidePollCreator() }
+                    )
+                }
+
+                // Thread / discussion dialog
+                if (uiState.threadOriginal != null || uiState.threadLoading || uiState.threadError != null) {
+                    ThreadDialog(
+                        original = uiState.threadOriginal,
+                        replies = uiState.threadReplies,
+                        isLoading = uiState.threadLoading,
+                        error = uiState.threadError,
+                        currentUserId = uiState.currentUser?.id,
+                        onSend = { viewModel.sendThreadReply(it) },
+                        onDismiss = { viewModel.closeThread() }
+                    )
+                }
+
+                // Кто прочитал сообщение
+                if (uiState.readByMessage != null) {
+                    ReadByDialog(
+                        message = uiState.readByMessage,
+                        users = uiState.readByUsers,
+                        isLoading = uiState.readByLoading,
+                        onDismiss = { viewModel.hideReadBy() }
+                    )
+                }
+
                 // Search results count
                 if (uiState.isSearching && uiState.searchQuery.isNotBlank()) {
                     val filteredCount = uiState.messages.count { msg ->
@@ -752,6 +827,15 @@ fun ChatScreen(
                     buildChatListItems(displayMessages.distinctBy { it.id })
                 }
 
+                LaunchedEffect(uiState.scrollToToken) {
+                    val targetId = uiState.scrollToMessageId ?: return@LaunchedEffect
+                    val index = listItems.indexOfFirst {
+                        it is ChatListItem.Msg && it.message.id == targetId
+                    }
+                    if (index >= 0) listState.scrollToItem(index)
+                    viewModel.consumeScrollRequest()
+                }
+
                 LaunchedEffect(listState.firstVisibleItemIndex, uiState.hasMore, uiState.isSearching) {
                     if (listState.firstVisibleItemIndex <= 2 && uiState.hasMore &&
                         !uiState.isLoadingOlder && !uiState.isSearching
@@ -791,7 +875,13 @@ fun ChatScreen(
                                     onImageClick = { url -> viewModel.showImageViewer(allImageUrls, allImageUrls.indexOf(url)) },
                                     linkPreviews = uiState.linkPreviews,
                                     onFetchLinkPreview = { url -> viewModel.fetchLinkPreview(url) },
-                                    onRetry = { viewModel.retryMessage(it) }
+                                    onRetry = { viewModel.retryMessage(it) },
+                                    isHighlighted = item.key == "m_${uiState.scrollToMessageId ?: ""}",
+                                    currentUsername = uiState.currentUser?.username,
+                                    onVote = { _, pollId, index -> viewModel.vote(pollId, index) },
+                                    onBotButton = { viewModel.sendBotButtonText(it) },
+                                    onOpenThread = { viewModel.openThread(it) },
+                                    onShowReadBy = { viewModel.toggleReadBy(it) }
                                 )
                             }
                         }
@@ -836,6 +926,33 @@ fun ChatScreen(
                             "Прикрепить",
                             tint = TextSecondary
                         )
+                    }
+
+                    if (uiState.editingMessage == null) {
+                        IconButton(onClick = { viewModel.toggleStickerPicker() }) {
+                            Icon(
+                                Icons.Default.EmojiEmotions,
+                                "Стикеры",
+                                tint = if (uiState.showStickerPicker) Purple500 else TextSecondary
+                            )
+                        }
+                        IconButton(onClick = { viewModel.toggleEmojiPicker() }) {
+                            Icon(
+                                Icons.Default.Mood,
+                                "Эмодзи",
+                                tint = if (uiState.showEmojiPicker) Purple500 else TextSecondary
+                            )
+                        }
+                        IconButton(onClick = { viewModel.showSelfDestructMenu() }) {
+                            Icon(
+                                Icons.Default.Timer,
+                                "Самоуничтожение",
+                                tint = if (uiState.selfDestructSeconds > 0) Color(0xFFFF6B6B) else TextSecondary
+                            )
+                        }
+                        IconButton(onClick = { viewModel.showPollCreator() }) {
+                            Icon(Icons.Default.Poll, "Опрос", tint = TextSecondary)
+                        }
                     }
 
                     if (uiState.editingMessage != null) {
@@ -975,6 +1092,36 @@ fun ChatScreen(
                         }
                     }
                 }
+
+                if (uiState.showStickerPicker) {
+                    StickerPicker(
+                        onStickerSelected = { file ->
+                            viewModel.sendSticker(file)
+                            focusManager.clearFocus()
+                        }
+                    )
+                }
+
+                if (uiState.showEmojiPicker) {
+                    EmojiPicker(
+                        onEmojiSelected = { emoji ->
+                            val cursor = messageText.length
+                            messageText = messageText.substring(0, cursor) + emoji
+                            viewModel.sendTyping(true)
+                        }
+                    )
+                }
+
+                if (uiState.showSelfDestructPicker) {
+                    SelfDestructPicker(
+                        selectedSeconds = uiState.selfDestructSeconds,
+                        onSelect = { seconds ->
+                            viewModel.setSelfDestruct(seconds)
+                            viewModel.hideSelfDestructMenu()
+                        },
+                        onDismiss = { viewModel.hideSelfDestructMenu() }
+                    )
+                }
             }
         }
     }
@@ -991,7 +1138,15 @@ fun MessageBubble(
     linkPreviews: Map<String, LinkPreview> = emptyMap(),
     onFetchLinkPreview: (String) -> Unit = {},
     onRetry: (Message) -> Unit = {},
+    isHighlighted: Boolean = false,
+    currentUsername: String? = null,
+    onVote: (String, String, Int) -> Unit = { _, _, _ -> },
+    onBotButton: (String) -> Unit = {},
+    onOpenThread: (Message) -> Unit = {},
+    onShowReadBy: (Message) -> Unit = {},
 ) {
+    val bubbleContext = androidx.compose.ui.platform.LocalContext.current
+
     if (message.isSystem) {
         Box(
             modifier = Modifier
@@ -1018,6 +1173,9 @@ fun MessageBubble(
             .padding(vertical = 2.dp),
         horizontalAlignment = if (isOwn) Alignment.End else Alignment.Start
     ) {
+        val highlightModifier = if (isHighlighted) {
+            Modifier.background(Color(0x336C5CE7), RoundedCornerShape(12.dp))
+        } else Modifier
         // Forwarded badge
         if (message.forwardedFrom != null) {
             Text(
@@ -1067,7 +1225,7 @@ fun MessageBubble(
         }
 
         Surface(
-            modifier = Modifier
+            modifier = highlightModifier
                 .combinedClickable(
                     onClick = {},
                     onLongClick = onLongClick
@@ -1092,12 +1250,43 @@ fun MessageBubble(
                     )
                 }
 
-                // Message text (supports stickers)
-                StickerAwareText(
-                    text = message.text,
-                    isOwn = isOwn,
-                    isDarkMode = com.chatursa.app.ui.theme.LocalIsDarkMode.current
-                )
+                // Обратный отсчёт самоуничтожения
+                if (!message.expiresAt.isNullOrBlank()) {
+                    val countdown = rememberSelfDestructCountdown(message.expiresAt) {
+                        System.currentTimeMillis()
+                    }
+                    Text(
+                        text = countdown?.second ?: "⌛ исчезает",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFFF6B6B),
+                        modifier = Modifier.padding(bottom = 2.dp)
+                    )
+                }
+
+                // Message text (supports stickers + markdown)
+                if (StickerManager.isStickerOnlyMessage(message.text)) {
+                    StickerAwareText(
+                        text = message.text,
+                        isOwn = isOwn,
+                        isDarkMode = com.chatursa.app.ui.theme.LocalIsDarkMode.current
+                    )
+                } else {
+                    MarkdownText(
+                        text = message.text,
+                        color = if (isOwn) Color.White else LocalContentColor.current,
+                        currentUsername = currentUsername,
+                        onLinkClick = { url ->
+                            runCatching {
+                                bubbleContext.startActivity(
+                                    android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        Uri.parse(url)
+                                    )
+                                )
+                            }
+                        }
+                    )
+                }
 
                 // File attachment
                 if (message.fileData != null) {
@@ -1118,6 +1307,51 @@ fun MessageBubble(
                     if (preview != null) {
                         Spacer(modifier = Modifier.height(4.dp))
                         LinkPreviewCard(preview = preview, isOwn = isOwn)
+                    }
+                }
+
+                // Опрос
+                message.poll?.let { poll ->
+                    PollCard(
+                        poll = poll,
+                        isOwn = isOwn,
+                        onVote = { index -> onVote(message.id, poll.id, index) }
+                    )
+                }
+
+                // Inline-кнопки бота
+                if (message.buttons.isNotEmpty()) {
+                    BotButtonsRow(
+                        buttons = message.buttons,
+                        onClick = { button -> onBotButton(button.payload.ifBlank { button.text }) }
+                    )
+                }
+
+                // Индикатор обсуждения
+                if (message.replyCount > 0) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Surface(
+                        modifier = Modifier.clickable { onOpenThread(message) },
+                        color = Color.White.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Forum,
+                                null,
+                                tint = Color.White.copy(alpha = 0.75f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Обсуждение: ${message.replyCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
                     }
                 }
 
@@ -1161,8 +1395,10 @@ fun MessageBubble(
                             else -> Icon(
                                 imageVector = if (message.readAt != null) Icons.Default.DoneAll
                                 else Icons.Default.Done,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
+                                contentDescription = "Кто прочитал",
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clickable { onShowReadBy(message) },
                                 tint = if (message.readAt != null) Color(0xFF53D769) else Color.White.copy(alpha = 0.5f)
                             )
                         }
@@ -1219,6 +1455,7 @@ fun FileAttachment(fileData: FileData, isOwn: Boolean, onImageClick: (String) ->
 
     val isImage = fileData.mimetype.startsWith("image/")
     val isAudio = fileData.mimetype.startsWith("audio/")
+    val isVideo = fileData.mimetype.startsWith("video/")
 
     if (isImage) {
         AsyncImage(
@@ -1231,6 +1468,8 @@ fun FileAttachment(fileData: FileData, isOwn: Boolean, onImageClick: (String) ->
                 .clickable { onImageClick(fileData.url) },
             contentScale = ContentScale.FillWidth
         )
+    } else if (isVideo) {
+        VideoPlayer(url = fileData.url)
     } else if (isAudio) {
         AudioPlayer(url = fileData.url, isOwn = isOwn)
     } else {

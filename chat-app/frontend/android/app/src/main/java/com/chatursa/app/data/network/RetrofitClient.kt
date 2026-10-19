@@ -61,7 +61,14 @@ object RetrofitClient {
         .addConverterFactory(GsonConverterFactory.create())
         .build()
 
-    val apiService: ApiService = retrofit.create(ApiService::class.java)
+    val apiService: CoreApi = retrofit.create(CoreApi::class.java)
+    val messagesApi: MessagesApi = retrofit.create(MessagesApi::class.java)
+    val chatsApi: ChatsApi = retrofit.create(ChatsApi::class.java)
+    val filesApi: FilesApi = retrofit.create(FilesApi::class.java)
+    val calendarApi: CalendarApi = retrofit.create(CalendarApi::class.java)
+    val wikiApi: WikiApi = retrofit.create(WikiApi::class.java)
+    val adminApi: AdminApi = retrofit.create(AdminApi::class.java)
+    val miscApi: MiscApi = retrofit.create(MiscApi::class.java)
 
     private fun getCsrfToken(): String? {
         if (csrfToken != null) return csrfToken
