@@ -125,9 +125,9 @@ export default function ImageGalleryModal({ images, index, onClose, onNavigate }
 
         {/* Зум-контролы */}
         <div className="igm-zoombar" onClick={(e) => e.stopPropagation()}>
-          <button className="igm-btn small" onClick={zoomOut} title="Уменьшить (-)">−</button>
+          <button className="igm-btn small" aria-label="Уменьшить" onClick={zoomOut} title="Уменьшить (-)">−</button>
           <span className="igm-zoom-value">{Math.round(scale * 100)}%</span>
-          <button className="igm-btn small" onClick={zoomIn} title="Увеличить (+)">+</button>
+          <button className="igm-btn small" aria-label="Увеличить" onClick={zoomIn} title="Увеличить (+)">+</button>
           <button className="igm-btn small" onClick={() => { setScale(1); setOffset({ x: 0, y: 0 }); }} title="Сбросить (0)">⟲</button>
         </div>
 

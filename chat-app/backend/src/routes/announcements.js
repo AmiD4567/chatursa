@@ -23,7 +23,7 @@ app.post('/api/announcements', (req, res) => {
 
     // Отправляем push-уведомление всем
     const sender = db.prepare('SELECT username FROM users WHERE id = ?').get(userId);
-    const allUsers = db.prepare('SELECT id FROM users WHERE id != ?').all(userId);
+    const allUsers = db.prepare("SELECT id FROM users WHERE id != ? AND id != 'deleted-user'").all(userId);
     allUsers.forEach(row => {
       const label = prio === 'urgent' ? '🔴 СРОЧНО' : prio === 'high' ? '🟡 Важно' : '📢 Объявление';
       sendFcmNotification(row.id, label, title, { announcementId: id, type: 'announcement' });
@@ -55,7 +55,7 @@ app.get('/api/announcements', (req, res) => {
       ORDER BY a.created_at DESC
     `).all(userId);
 
-    const totalUsers = db.prepare('SELECT COUNT(*) as cnt FROM users').get().cnt;
+    const totalUsers = db.prepare("SELECT COUNT(*) as cnt FROM users WHERE id != 'deleted-user'").get().cnt;
     const announcements = rows.map(row => ({
       id: row.id,
       title: row.title,

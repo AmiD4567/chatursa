@@ -143,7 +143,7 @@
   top: 50%;
   transform: translateY(-50%);
   font-size: 14px;
-  animation: spin 1s linear infinite;
+  animation: search-spin 1s linear infinite;
 }
 
 /* Единый поиск файлов: вложения чатов + база знаний */
@@ -225,7 +225,7 @@
   word-break: break-word;
 }
 
-@keyframes spin {
+@keyframes search-spin {
   from { transform: translateY(-50%) rotate(0deg); }
   to { transform: translateY(-50%) rotate(360deg); }
 }
@@ -344,7 +344,7 @@
   gap: 12px;
   padding: 14px 12px;
   border-radius: var(--radius-lg);
-  transition: all var(--transition-normal);
+  transition: background-color var(--transition-normal), border-color var(--transition-normal), box-shadow var(--transition-normal), transform var(--transition-normal);
   justify-content: space-between;
   margin-bottom: 6px;
   animation: slideInLeft 0.3s ease;
@@ -2160,6 +2160,11 @@
   box-shadow: none;
 }
 
+.message-input-contenteditable:focus-visible {
+  outline: 2px solid #667eea;
+  outline-offset: 2px;
+}
+
 .message-input-contenteditable:empty:before {
   content: attr(data-placeholder);
   color: #999;
@@ -2281,6 +2286,11 @@
   opacity: 0.5;
   cursor: not-allowed;
   box-shadow: none;
+}
+
+.message-form-main button[type="submit"][aria-busy="true"] {
+  opacity: 0.85;
+  cursor: progress;
 }
 
 .selected-files-list {
@@ -3267,4 +3277,540 @@
   flex-shrink: 0;
   color: #f39c12;
 }
-
+
+/* ========================================
+   НОВОГОДНИЕ ДЕКОРАЦИИ (сезон 1 декабря — 14 января)
+   ======================================== */
+
+/* --- Гирлянда под шапкой диалога --- */
+.chat-garland {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -6px;
+  height: 26px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.chat-garland-wire {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.chat-garland-bulb {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, var(--bulb-color) 55%, rgba(255, 255, 255, 0.35) 100%);
+  box-shadow: 0 0 6px 1px var(--bulb-glow), 0 0 12px 2px var(--bulb-glow);
+  opacity: 0.55;
+  animation: garlandTwinkle 3.6s ease-in-out infinite;
+  animation-delay: var(--bulb-delay);
+  will-change: opacity, transform;
+}
+
+@keyframes garlandTwinkle {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+@media (max-width: 768px) {
+  .chat-garland {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-garland-bulb {
+    animation: none;
+    opacity: 0.9;
+  }
+}
+
+/* --- Разделители дат --- */
+[data-newyear="on"] .date-separator-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 12px;
+  border: 1px solid rgba(232, 195, 122, 0.2);
+  color: rgba(240, 224, 190, 0.88);
+}
+
+[data-newyear="on"] .date-separator-text::before,
+[data-newyear="on"] .date-separator-text::after {
+  content: '';
+  width: 14px;
+  height: 14px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23e8c37a' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M12 2v20M4.2 6.5l15.6 11M19.8 6.5l-15.6 11'/%3E%3C/svg%3E");
+  background-size: contain;
+  background-repeat: no-repeat;
+  opacity: 0.85;
+  filter: drop-shadow(0 0 3px rgba(232, 195, 122, 0.45));
+  flex-shrink: 0;
+}
+
+[data-newyear="on"] .date-separator-line:first-child {
+  background: linear-gradient(90deg, rgba(232, 195, 122, 0) 0%, rgba(232, 195, 122, 0.3) 100%);
+}
+
+[data-newyear="on"] .date-separator-line:last-child {
+  background: linear-gradient(90deg, rgba(232, 195, 122, 0.3) 0%, rgba(232, 195, 122, 0) 100%);
+}
+
+/* --- Непрочитанные как ёлочные игрушки --- */
+[data-newyear="on"] .unread-badge {
+  background: radial-gradient(circle at 32% 26%, #ffb3a6 0%, #ff5f52 38%, #c9243a 100%);
+  border: 1px solid rgba(255, 214, 140, 0.65);
+  box-shadow: 0 0 10px rgba(255, 120, 90, 0.45), inset 0 1px 2px rgba(255, 255, 255, 0.5);
+  text-shadow: 0 1px 2px rgba(120, 20, 30, 0.5);
+  animation: ornamentDrop 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes ornamentDrop {
+  from {
+    transform: scale(0.4) translateY(-6px);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+[data-newyear="on"] .chat-item:has(.unread-badge) .chat-avatar,
+[data-newyear="on"] .chat-item:has(.unread-badge) .chat-icon {
+  box-shadow: 0 0 0 2px rgba(240, 200, 120, 0.8), 0 0 12px rgba(240, 200, 120, 0.35);
+}
+
+/* --- Поле ввода --- */
+[data-newyear="on"] .message-input-contenteditable {
+  caret-color: #ffd27a;
+}
+
+[data-newyear="on"] .message-input-contenteditable:focus {
+  box-shadow: inset 0 0 0 1px rgba(232, 195, 122, 0.22), inset 0 0 18px rgba(255, 196, 110, 0.08);
+  border-radius: var(--radius-xl);
+}
+
+[data-newyear="on"] .message-input-contenteditable:empty:before {
+  color: rgba(216, 196, 160, 0.8);
+}
+
+/* --- Пустой диалог --- */
+.ny-empty-art {
+  width: 280px;
+  max-width: 78%;
+  max-height: 34vh;
+  height: auto;
+  margin-bottom: 10px;
+}
+
+.no-chat-selected .ny-greeting {
+  margin-top: 4px;
+  color: rgba(240, 206, 150, 0.9);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
+[data-theme="light"] .no-chat-selected .ny-greeting {
+  color: #b07a2a;
+}
+
+/* --- Светлая тема --- */
+[data-theme="light"][data-newyear="on"] .date-separator-text {
+  color: #9a7126;
+  border-color: rgba(176, 122, 42, 0.22);
+}
+
+[data-theme="light"][data-newyear="on"] .date-separator-line:first-child {
+  background: linear-gradient(90deg, rgba(176, 122, 42, 0) 0%, rgba(176, 122, 42, 0.28) 100%);
+}
+
+[data-theme="light"][data-newyear="on"] .date-separator-line:last-child {
+  background: linear-gradient(90deg, rgba(176, 122, 42, 0.28) 0%, rgba(176, 122, 42, 0) 100%);
+}
+
+[data-theme="light"][data-newyear="on"] .message-input-contenteditable:empty:before {
+  color: rgba(154, 113, 38, 0.7);
+}
+
+[data-theme="light"] .chat-garland-bulb {
+  box-shadow: 0 0 5px 1px var(--bulb-glow);
+}
+
+/* --- Новогодний баннер в списке чатов --- */
+.ny-sidebar-banner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin: 2px 10px 10px;
+  padding: 11px 12px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  isolation: isolate;
+  overflow: hidden;
+  background:
+    radial-gradient(130% 160% at 0% 0%, rgba(255, 210, 122, 0.22), transparent 58%) padding-box,
+    radial-gradient(120% 150% at 100% 100%, rgba(130, 190, 255, 0.14), transparent 62%) padding-box,
+    linear-gradient(150deg, rgba(38, 36, 58, 0.96), rgba(19, 19, 33, 0.98)) padding-box,
+    linear-gradient(140deg, rgba(240, 204, 132, 0.68), rgba(130, 190, 255, 0.24) 55%, rgba(232, 195, 122, 0.4)) border-box;
+  box-shadow:
+    0 8px 22px -14px rgba(0, 0, 0, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.ny-sidebar-banner::before {
+  content: '';
+  position: absolute;
+  top: -60%;
+  bottom: -60%;
+  left: -40%;
+  width: 45%;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(100deg, transparent, rgba(255, 240, 200, 0.16), transparent);
+  transform: skewX(-18deg);
+  animation: nyBannerSheen 9s ease-in-out infinite;
+}
+
+@keyframes nyBannerSheen {
+  0%, 62% { transform: translateX(-140%) skewX(-18deg); opacity: 0; }
+  70% { opacity: 1; }
+  88% { transform: translateX(360%) skewX(-18deg); opacity: 0.9; }
+  100% { transform: translateX(420%) skewX(-18deg); opacity: 0; }
+}
+
+.ny-sidebar-tree {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 50%;
+  border: 1px solid rgba(240, 204, 132, 0.7);
+  font-size: 22px;
+  line-height: 1;
+  background:
+    radial-gradient(circle at 32% 26%, rgba(140, 235, 175, 0.35), transparent 55%),
+    radial-gradient(circle at 50% 60%, #2b5a3a, #123020 72%);
+  box-shadow:
+    inset 0 1px 4px rgba(255, 255, 255, 0.16),
+    inset 0 -6px 10px rgba(0, 0, 0, 0.35),
+    0 0 14px rgba(120, 220, 160, 0.24);
+  filter: drop-shadow(0 0 6px rgba(120, 220, 160, 0.25));
+}
+
+.ny-sidebar-tree::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 8px;
+  width: 12px;
+  height: 8px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+  filter: blur(2px);
+}
+
+.ny-sidebar-banner-text {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ny-banner-eyebrow {
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: rgba(240, 205, 138, 0.9);
+}
+
+.ny-banner-count {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ny-banner-days {
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  color: transparent;
+  background: linear-gradient(180deg, #fff4d6 0%, #e8c37a 58%, #c99a45 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  filter: drop-shadow(0 1px 6px rgba(232, 195, 122, 0.2));
+}
+
+.ny-banner-unit {
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.ny-banner-greeting {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: transparent;
+  background: linear-gradient(180deg, #fff4d6, #e8c37a 70%, #d0a353);
+  -webkit-background-clip: text;
+  background-clip: text;
+  filter: drop-shadow(0 1px 5px rgba(232, 195, 122, 0.18));
+}
+
+.ny-banner-progress {
+  position: relative;
+  display: block;
+  height: 2px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.13);
+}
+
+.ny-banner-progress > span {
+  position: relative;
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(201, 154, 69, 0.75), #f2d08c);
+  box-shadow: 0 0 6px rgba(232, 195, 122, 0.55);
+  transition: width 600ms ease;
+}
+
+.ny-banner-progress.is-filled > span::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: -2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  transform: translate(50%, -50%);
+  background: #ffe9b0;
+  box-shadow: 0 0 7px 2px rgba(255, 220, 140, 0.65);
+}
+
+.ny-banner-sparks {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.ny-banner-flake {
+  position: absolute;
+  top: 7px;
+  right: 13px;
+  z-index: 1;
+  font-family: "Segoe UI Symbol", "Apple Symbols", serif;
+  font-size: 46px;
+  line-height: 1;
+  color: rgba(195, 222, 255, 0.26);
+  text-shadow: 0 0 18px rgba(150, 195, 255, 0.32);
+  pointer-events: none;
+}
+
+.ny-banner-flake--small {
+  top: 32px;
+  right: 60px;
+  font-size: 22px;
+  opacity: 0.75;
+}
+
+.ny-banner-sparks span {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff6d8 0%, #f2cf86 40%, rgba(242, 207, 134, 0) 72%);
+  opacity: 0.65;
+  animation: nySpark 3.6s ease-in-out infinite;
+}
+
+.ny-banner-sparks span:nth-child(1) {
+  top: 7px;
+  right: 10px;
+  animation-delay: 0s;
+}
+
+.ny-banner-sparks span:nth-child(2) {
+  top: 24px;
+  right: 63px;
+  width: 5px;
+  height: 5px;
+  animation-delay: 1.2s;
+}
+
+.ny-banner-sparks span:nth-child(3) {
+  bottom: 9px;
+  right: 12px;
+  width: 4px;
+  height: 4px;
+  animation-delay: 2.4s;
+}
+
+@keyframes nySpark {
+  0%, 100% { opacity: 0.35; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+[data-theme="light"] .ny-sidebar-banner {
+  border-color: transparent;
+  background:
+    radial-gradient(130% 160% at 0% 0%, rgba(255, 214, 130, 0.35), transparent 60%) padding-box,
+    radial-gradient(120% 150% at 100% 100%, rgba(130, 190, 255, 0.18), transparent 64%) padding-box,
+    linear-gradient(150deg, rgba(255, 250, 238, 0.94), rgba(243, 247, 255, 0.92)) padding-box,
+    linear-gradient(140deg, rgba(176, 122, 42, 0.45), rgba(120, 160, 220, 0.25) 55%, rgba(176, 122, 42, 0.35)) border-box;
+  box-shadow:
+    0 8px 22px -16px rgba(90, 70, 30, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+[data-theme="light"] .ny-banner-eyebrow {
+  color: #96701f;
+}
+
+[data-theme="light"] .ny-banner-days {
+  background: linear-gradient(180deg, #c9963c 0%, #a9761f 55%, #7f5310 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+[data-theme="light"] .ny-banner-unit {
+  color: #8a6420;
+}
+
+[data-theme="light"] .ny-banner-greeting {
+  background: linear-gradient(180deg, #b8842c, #8a5a12);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+[data-theme="light"] .ny-banner-progress {
+  background: rgba(140, 105, 40, 0.16);
+}
+
+[data-theme="light"] .ny-banner-progress > span {
+  background: linear-gradient(90deg, rgba(169, 118, 31, 0.8), #d8ac55);
+  box-shadow: 0 0 6px rgba(176, 122, 42, 0.35);
+}
+
+[data-theme="light"] .ny-banner-flake {
+  color: rgba(120, 155, 205, 0.2);
+  text-shadow: 0 0 14px rgba(120, 155, 205, 0.18);
+}
+
+[data-theme="light"] .ny-sidebar-tree {
+  box-shadow:
+    inset 0 1px 4px rgba(255, 255, 255, 0.2),
+    inset 0 -6px 10px rgba(0, 0, 0, 0.28),
+    0 0 12px rgba(60, 140, 90, 0.14);
+}
+
+/* --- Превью открытки в настройках --- */
+.ny-settings-preview {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+}
+
+/* --- Переключатель новогоднего фона в настройках --- */
+.ny-bg-mode {
+  margin: 10px 0 14px;
+}
+
+.ny-bg-mode .settings-description {
+  margin-bottom: 8px;
+}
+
+.ny-settings-preview .ny-empty-art {
+  width: 150px;
+  max-width: 60%;
+  max-height: 120px;
+  margin-bottom: 0;
+  opacity: 0.9;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ny-sidebar-banner::before {
+    animation: none;
+    opacity: 0;
+  }
+
+  .ny-banner-sparks span {
+    animation: none;
+    opacity: 0.55;
+  }
+
+  .ny-banner-progress > span {
+    transition: none;
+  }
+}
+
+/* --- Шапки Санты на аватарах --- */
+.avatar-frame {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+.avatar-frame--header {
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.santa-hat {
+  display: none;
+  position: absolute;
+  top: -18%;
+  right: -9%;
+  width: 56%;
+  aspect-ratio: 1 / 1;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M7 25 L19.5 5.5 L25.5 21.5 Z' fill='%23d93a3a'/%3E%3Cpath d='M10.5 22.5 L19 9' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' opacity='.45'/%3E%3Cpath d='M4.5 21.5 Q16 27.8 27.8 20.8 L28.8 24.8 Q16.2 31.2 3.5 25.6 Z' fill='%23f7f7f7'/%3E%3Ccircle cx='20' cy='5.5' r='4' fill='%23ffffff'/%3E%3C/svg%3E") center / contain no-repeat;
+  transform: rotate(16deg);
+  transform-origin: 75% 85%;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35));
+  pointer-events: none;
+  z-index: 2;
+}
+
+.avatar-frame--header .santa-hat {
+  top: -10%;
+  right: -6%;
+  width: 48%;
+}
+
+[data-newyear="on"] .santa-hat {
+  display: block;
+}

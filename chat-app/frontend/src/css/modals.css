@@ -1356,17 +1356,6 @@
   animation: slideDown 0.2s ease;
 }
 
-@keyframes slideDown {
-  from {
-    opacity: 0;
-    transform: translateY(-10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 .chat-menu-item {
   display: flex;
   align-items: center;
@@ -2612,21 +2601,10 @@
   align-items: center;
   background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
   padding: 16px 24px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   margin: 16px;
   box-shadow: 0 4px 20px rgba(102, 126, 234, 0.4);
   animation: slideDown 0.3s ease-out;
-}
-
-@keyframes slideDown {
-  from {
-    opacity: 0;
-    transform: translateY(-20px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 .notification-banner-content {
@@ -2668,7 +2646,7 @@
   color: #667eea;
   border: none;
   padding: 10px 24px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
@@ -2702,7 +2680,7 @@
   align-items: center;
   background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
   padding: 16px 24px;
-  border-radius: 12px;
+  border-radius: var(--radius-md);
   margin: 16px;
   box-shadow: 0 4px 20px rgba(102, 126, 234, 0.4);
   animation: slideDown 0.3s ease-out;
@@ -2746,7 +2724,7 @@
   color: white;
   border: none;
   padding: 10px 24px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
@@ -2763,7 +2741,7 @@
   border: 1px solid rgba(255, 255, 255, 0.2);
   color: white;
   padding: 9px 20px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
@@ -5610,10 +5588,6 @@
   border-radius: 50%;
   animation: spin 1s linear infinite;
   margin-bottom: 12px;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
 }
 
 .update-status span,

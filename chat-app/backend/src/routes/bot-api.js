@@ -237,7 +237,7 @@ app.get('/api/bot/broadcast/recipients', (req, res) => {
     return res.status(403).json({ error: 'Только Root может делать рассылку' });
   }
   try {
-    const total = db.prepare("SELECT COUNT(*) as c FROM users WHERE username != 'Помощник' AND id != 'ai-agent'").get()?.c || 0;
+    const total = db.prepare("SELECT COUNT(*) as c FROM users WHERE username != 'Помощник' AND id != 'ai-agent' AND id != 'deleted-user'").get()?.c || 0;
     res.json({ success: true, total });
   } catch (err) {
     console.error('Ошибка подсчёта получателей:', err);
@@ -276,7 +276,7 @@ app.post('/api/bot/broadcast', (req, res) => {
     const botUser = db.prepare("SELECT id, username, avatar FROM users WHERE username = 'Помощник'").get();
     if (!botUser) return res.status(500).json({ error: 'Помощник не найден' });
 
-    const recipients = db.prepare("SELECT id FROM users WHERE username != 'Помощник' AND id != 'ai-agent'").all();
+    const recipients = db.prepare("SELECT id FROM users WHERE username != 'Помощник' AND id != 'ai-agent' AND id != 'deleted-user'").all();
     let sent = 0;
 
     for (const u of recipients) {

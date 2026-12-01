@@ -33,7 +33,7 @@ const ChatList = ({
       {searchResults.length > 0 && (
         <div className="chats-search-results-header">
           <span className="chats-search-results-count">Найдено: {searchResults.length}</span>
-          <button className="search-clear-btn" onClick={onCloseSearch}>✕</button>
+          <button className="search-clear-btn" aria-label="Очистить поиск" onClick={onCloseSearch}>✕</button>
         </div>
       )}
 
@@ -57,7 +57,7 @@ const ChatList = ({
             onChange={(e) => onSearchChange(e.target.value)}
             onKeyPress={(e) => e.key === 'Enter' && onSearchMessages()}
           />
-          {isSearching && <span className="chats-search-loading">🔍</span>}
+          {isSearching && <span className="chats-search-loading inline-spinner" aria-hidden="true" />}
         </div>
 
         {searchResults.length > 0 ? (
@@ -83,9 +83,9 @@ const ChatList = ({
               </div>
             ))}
             <div className="search-nav-controls">
-              <button className="search-nav-btn" onClick={onSearchPrev}>↑</button>
+              <button className="search-nav-btn" aria-label="Предыдущий результат" onClick={onSearchPrev}>↑</button>
               <span className="search-count">{currentSearchIndex + 1} / {searchResults.length}</span>
-              <button className="search-nav-btn" onClick={onSearchNext}>↓</button>
+              <button className="search-nav-btn" aria-label="Следующий результат" onClick={onSearchNext}>↓</button>
             </div>
           </div>
         ) : (
@@ -206,7 +206,7 @@ const ChatList = ({
         <div className="users-section">
           <div className="section-header">
             <span>Пользователи</span>
-            <button className="icon-btn small" onClick={onCloseUsersList}>✕</button>
+            <button className="icon-btn small" aria-label="Закрыть список пользователей" onClick={onCloseUsersList}>✕</button>
           </div>
           <div className="users-list">
             {users.map(user => (

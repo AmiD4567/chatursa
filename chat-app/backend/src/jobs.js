@@ -260,7 +260,7 @@ function scheduleBirthdayChecker() {
       if (!botUser) return;
 
       // Отправляем каждому пользователю уведомление о сегодняшних именинниках
-      const allUsers = db.prepare("SELECT id FROM users WHERE username != 'Помощник'").all();
+      const allUsers = db.prepare("SELECT id FROM users WHERE username != 'Помощник' AND id != 'deleted-user'").all();
       allUsers.forEach(user => {
         const botChatId = `bot-chat-${user.id}`;
         const names = birthdayUsers.map(u => `  • ${u.username}`).join('\n');
@@ -346,7 +346,7 @@ function sendDailyThought(targetUserId = null) {
           const u = db.prepare("SELECT id, username FROM users WHERE username != 'Помощник' AND id = ?").get(targetUserId);
           return u ? [u] : [];
         })()
-      : db.prepare("SELECT id, username FROM users WHERE username != 'Помощник'").all();
+      : db.prepare("SELECT id, username FROM users WHERE username != 'Помощник' AND id != 'deleted-user'").all();
 
     users.forEach(user => {
       try {

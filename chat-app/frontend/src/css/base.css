@@ -116,6 +116,7 @@
   --z-modal: 10000;       /* диалоги, контекстные меню, просмотр аватара */
   --z-picker: 10001;      /* пикер реакций внутри контекстного меню */
   --z-call: 12000;        /* оверлей звонка */
+  --z-snow: 99996;        /* падающий снег, над окном но под тостами/конфетти */
   --z-toast: 99998;       /* внутренние уведомления */
   --z-celebration: 99999; /* конфетти */
 
@@ -224,16 +225,6 @@ body::before {
   }
 }
 
-/* Пульсация */
-@keyframes pulse {
-  0%, 100% {
-    transform: scale(1);
-  }
-  50% {
-    transform: scale(1.05);
-  }
-}
-
 /* Мерцание */
 @keyframes shimmer {
   0% {
@@ -254,15 +245,7 @@ body::before {
   }
 }
 
-/* Вращение */
-@keyframes spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
+
 
 /* Затухание */
 @keyframes fadeIn {
@@ -402,6 +385,14 @@ body.app-hidden .login-video-bg {
    Контраст брендового цвета: 4.46:1 на тёмной теме и 3.66:1 на светлой,
    оба выше порога WCAG 3:1 для нетекстовых элементов. */
 :focus-visible {
+  outline: 2px solid #667eea;
+  outline-offset: 2px;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[contenteditable="true"]:focus-visible {
   outline: 2px solid #667eea;
   outline-offset: 2px;
 }

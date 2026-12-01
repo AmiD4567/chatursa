@@ -9,6 +9,7 @@ import ThreadModal from './ThreadModal';
 import { EmojiImg, EMOJI_CDN, emojiUnifiedCandidates, emojiUnifiedUrl } from './emojiUnified';
 import { detectUrls } from './urlUtils';
 import { useReactionParticles } from './ReactionParticlesManager';
+import { activateOnKey } from './a11y';
 import emojiData from './emojiData.json';
 import { saveMessages, getMessages, saveChats, getChats, queueOutgoing, getOutbox, removeFromOutbox, setOutboxStatus, getFailedOutbox, saveCustomBg, getAllCustomBgs, deleteCustomBg, compareChatsPinnedFirst } from './db';
 import { initE2EEForUser, ensureSharedKey, encryptMessage, decryptMessage, getCachedSharedKey, setE2EEApiBase, getCachedGroupKey, cacheGroupKey, decryptGroupKey, generateGroupKey, encryptGroupKeyForMember, getPeerPublicKey } from './crypto';
@@ -31,6 +32,9 @@ import useCall from './hooks/useCall';
 import CallOverlay from './CallOverlay';
 import ImageGalleryModal from './ImageGalleryModal';
 import ConfettiOverlay from './ConfettiOverlay';
+import SnowOverlay from './SnowOverlay';
+import Garland from './Garland';
+import NewYearEmpty from './NewYearEmpty';
 import {
   DashboardIcon, ChartIcon, UsersIcon, MonitorIcon, FolderIcon, ShieldIcon,
   BotIcon, PhoneIcon, GearIcon, FileTextIcon, UserPlusIcon, UserIcon, CrownIcon,
@@ -276,9 +280,9 @@ function DevicesSettings({ currentUser, SOCKET_URL, getDeviceId, getDeviceName }
       <div className="setting-section">
         <h3>📱 Активные устройства</h3>
         <p className="setting-description">Устройства, с которых выполнен вход. Текущее устройство помечено 🖥️.</p>
-        {loading && <p>⏳ Загрузка...</p>}
+        {loading && <p><span className="inline-spinner" aria-hidden="true" /> Загрузка...</p>}
         {error && <p className="error-text">{error}</p>}
-        {!loading && sessions.length === 0 && !error && <p>Нет активных сессий.</p>}
+        {!loading && sessions.length === 0 && !error && <p className="empty-state">Нет активных сессий.</p>}
         {sessions.map(session => (
           <div key={session.id} className={`setting-item session-item ${session.is_current ? 'current-session' : ''}`}>
             <div className="setting-info">
@@ -350,6 +354,51 @@ const BUBBLE_PRESETS = [
 const CONFETTI_PHRASES = ['с днём рождения', 'день рождения', 'happy birthday'];
 const CONFETTI_WORDS = ['поздравляю', 'congratulations', 'ура'];
 const CONFETTI_EMOJIS = ['🎉', '🥳', '🎊'];
+
+// Окно сезона для снега: 1 декабря — 14 января (месяцы 0-based).
+function isSnowSeason(now = new Date()) {
+  const m = now.getMonth();
+  const d = now.getDate();
+  return (m === 11 && d >= 1) || (m === 0 && d <= 14);
+}
+
+// Ключ сезона: декабрь 2026 и январь 2027 — один и тот же сезон «2026».
+// Нужен, чтобы ручной выбор фона отключал новогодний до следующего декабря.
+function getSeasonKey(now = new Date()) {
+  return String(now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear());
+}
+
+// Фон окна чата на новогодний сезон.
+const NEWYEAR_BG_IMAGE = './backgrounds/newyear-ursa.jpg';
+
+// Дни до ближайшего Нового года. 1–14 января — уже поздравление.
+function getNewYearCountdown(now = new Date()) {
+  const year = now.getFullYear();
+  if (now.getMonth() === 0 && now.getDate() <= 14) {
+    return { days: 0, greeting: true };
+  }
+  const target = new Date(year + 1, 0, 1);
+  const today = new Date(year, now.getMonth(), now.getDate());
+  return {
+    days: Math.round((target - today) / 86400000),
+    greeting: false
+  };
+}
+
+function pluralDays(n) {
+  const abs = Math.abs(n) % 100;
+  const last = abs % 10;
+  if (abs > 10 && abs < 20) return 'дней';
+  if (last === 1) return 'день';
+  if (last >= 2 && last <= 4) return 'дня';
+  return 'дней';
+}
+
+const NY_PLACEHOLDERS = [
+  'Введите сообщение...',
+  'Напишите поздравление...',
+  'С Новым годом! 🎄',
+];
 
 // Сколько превью показывать в одном сообщении. Дальше — просто ссылки.
 const MAX_LINK_PREVIEWS = 2;
@@ -491,6 +540,7 @@ function App() {
   const inAppNotificationIdRef = useRef(0);
 
   const [chats, setChats] = useState([]);
+  const [chatsLoaded, setChatsLoaded] = useState(false);
   const chatsRef = useRef([]);
   const [activeChatId, setActiveChatId] = useState(null);
   const [botTypingChatId, setBotTypingChatId] = useState(null);
@@ -688,6 +738,7 @@ function App() {
 
   const [profileData, setProfileData] = useState({
     username: '',
+    email: '',
     birthDate: '',
     about: '',
     avatar: '',
@@ -963,7 +1014,52 @@ function App() {
     return saved || 'light';
   });
 
-  // 16 фонов чата (картинки)
+  // Падающий снег: auto — по окну сезона, on/off — вручную.
+  // ?snow=on|off в адресе перекрывает всё: для проверки без правок настроек.
+  const [snowMode, setSnowMode] = useState(() => localStorage.getItem('chat_snow_mode') || 'auto');
+  const snowParam = new URLSearchParams(window.location.search).get('snow');
+  const showSnow = snowParam === 'on' || snowParam === 'off'
+    ? snowParam === 'on'
+    : snowMode === 'on' || (snowMode !== 'off' && isSnowSeason());
+  const [newYearMode, setNewYearMode] = useState(() => localStorage.getItem('chat_newyear_mode') || 'auto');
+  const newYearParam = new URLSearchParams(window.location.search).get('newyear');
+  const showNewYear = newYearParam === 'on' || newYearParam === 'off'
+    ? newYearParam === 'on'
+    : newYearMode === 'on' || (newYearMode !== 'off' && isSnowSeason());
+  // Фон окна чата на сезон: auto — по окну сезона, on/off — вручную.
+  // ?newyearbg=on|off в адресе перекрывает всё: для проверки без правок настроек.
+  const [newYearBgMode, setNewYearBgMode] = useState(() => localStorage.getItem('chat_newyear_bg_mode') || 'auto');
+  const newYearBgParam = new URLSearchParams(window.location.search).get('newyearbg');
+  const seasonKey = getSeasonKey();
+  const nyBgOptOut = localStorage.getItem('chat_newyear_bg_off');
+  const showNewYearBg = newYearBgParam === 'on' || newYearBgParam === 'off'
+    ? newYearBgParam === 'on'
+    : newYearBgMode === 'on'
+      || (newYearBgMode !== 'off' && isSnowSeason() && nyBgOptOut !== seasonKey);
+
+  // Тик сезона: приложение живёт в трее сутками, и без перезапуска 1 декабря
+  // оформление не включилось бы. Пересчитываем окно сезона раз в минуту
+  // и при возврате к окну.
+  const [, setSeasonTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setSeasonTick(t => t + 1);
+    const id = setInterval(bump, 60000);
+    window.addEventListener('focus', bump);
+    document.addEventListener('visibilitychange', bump);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener('focus', bump);
+      document.removeEventListener('visibilitychange', bump);
+    };
+  }, []);
+  const [nyPlaceholderIdx, setNyPlaceholderIdx] = useState(0);
+  const [nyCountdown, setNyCountdown] = useState(() => getNewYearCountdown());
+  const [inputFocused, setInputFocused] = useState(false);
+  const nyProgress = nyCountdown.greeting
+    ? 1
+    : (nyCountdown.days > 0 && nyCountdown.days <= 31 ? (31 - nyCountdown.days) / 30 : null);
+
+  // 17 фонов чата (картинки)
   const chatBackgrounds = [
     { id: 0, name: 'Нет', image: null },
     { id: 1, name: 'Зимняя сказка', image: './backgrounds/winter-wonderland.jpg' },
@@ -982,6 +1078,7 @@ function App() {
     { id: 14, name: 'Рождество', image: './backgrounds/christmas.jpg' },
     { id: 15, name: 'Лаванда', image: './backgrounds/lavender.jpg' },
     { id: 16, name: 'Сакура', image: './backgrounds/sakura.jpg' },
+    { id: 17, name: 'Новый год', image: NEWYEAR_BG_IMAGE },
   ];
 
   // Автозапуск (только Electron)
@@ -1383,7 +1480,8 @@ function App() {
       styleEl.id = 'dynamic-chat-bg';
       document.head.appendChild(styleEl);
     }
-    // Приоритет: активный фон из библиотеки → легаси-картинка из настроек → пресет
+    // Приоритет: сезонный новогодний фон → активный фон из библиотеки →
+    // легаси-картинка из настроек → пресет.
     // Фон применяем и к .app-container, и к .chat-main::after — чтобы он просвечивал
     // сквозь полупрозрачные «стеклянные» панели (сайдбар, шапки, поле ввода), как было раньше.
     const applyBg = (bgValue) => {
@@ -1391,6 +1489,10 @@ function App() {
         `.app-container { background: url("${bgValue}") center / cover no-repeat !important; }` +
         `.chat-main::after { background: url("${bgValue}") center / cover no-repeat !important; }`;
     };
+    if (showNewYearBg) {
+      applyBg(NEWYEAR_BG_IMAGE);
+      return;
+    }
     if (activeCustomBgUrl) {
       applyBg(activeCustomBgUrl);
       return;
@@ -1406,7 +1508,7 @@ function App() {
     } else {
       styleEl.textContent = '';
     }
-  }, [userUiSettings.chatBackground, userUiSettings.chatBackgroundImage, activeCustomBgUrl]);
+  }, [userUiSettings.chatBackground, userUiSettings.chatBackgroundImage, activeCustomBgUrl, showNewYearBg]);
 
   // Загрузка отложенных сообщений при входе (для чипа над полем ввода)
   useEffect(() => {
@@ -2077,6 +2179,7 @@ useEffect(() => {
         unreadCount: chat.forceUnread ? Math.max(chat.unreadCount || 0, 1) : 0
       }));
       setChats(chatsWithZeroUnread);
+      setChatsLoaded(true);
 
       // Инициализируем E2EE статус из данных сервера (групповые чаты)
       const initialE2EE = {};
@@ -2918,6 +3021,57 @@ useEffect(() => {
     localStorage.setItem('chat_app_theme', appTheme);
   }, [appTheme]);
 
+  // Сохранение режима снега
+  useEffect(() => {
+    localStorage.setItem('chat_snow_mode', snowMode);
+  }, [snowMode]);
+
+  // Сохранение режима новогоднего оформления
+  useEffect(() => {
+    localStorage.setItem('chat_newyear_mode', newYearMode);
+  }, [newYearMode]);
+
+  // Сохранение режима новогоднего фона
+  useEffect(() => {
+    localStorage.setItem('chat_newyear_bg_mode', newYearBgMode);
+  }, [newYearBgMode]);
+
+  // Флаг новогоднего сезона для праздничных декораций интерфейса
+  useEffect(() => {
+    document.documentElement.setAttribute('data-newyear', showNewYear ? 'on' : 'off');
+  }, [showNewYear]);
+
+  // Ротация новогодних плейсхолдеров, пока поле пустое и не в фокусе
+  useEffect(() => {
+    if (!showNewYear || inputFocused || inputText) return undefined;
+    const id = setInterval(() => {
+      setNyPlaceholderIdx(i => (i + 1) % NY_PLACEHOLDERS.length);
+    }, 5000);
+    return () => clearInterval(id);
+  }, [showNewYear, inputFocused, inputText]);
+
+  // Счётчик дней до Нового года: пересчёт в полночь и при возврате к вкладке
+  useEffect(() => {
+    if (!showNewYear) return undefined;
+    let timer = null;
+    const refresh = () => setNyCountdown(getNewYearCountdown());
+    const schedule = () => {
+      const now = new Date();
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      timer = setTimeout(() => {
+        refresh();
+        schedule();
+      }, Math.max(1000, nextMidnight - now + 1000));
+    };
+    refresh();
+    schedule();
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [showNewYear]);
+
   // Обновляем ref при изменении currentUser
   useEffect(() => {
     currentUserRef.current = currentUser;
@@ -3004,11 +3158,23 @@ useEffect(() => {
     const onChatsList = (data) => {
       if (Array.isArray(data?.chats)) {
         setChats(data.chats);
+        setChatsLoaded(true);
       }
     };
     socket.on('chats_list', onChatsList);
     return () => socket.off('chats_list', onChatsList);
   }, [socket]);
+
+  // Страховка: если после входа список так и не пришёл, запрашиваем его явно
+  // и снимаем скелетон, чтобы он не висел бесконечно
+  useEffect(() => {
+    if (!isLoggedIn || chatsLoaded || !socket) return undefined;
+    const timer = setTimeout(() => {
+      socket.emit('get_chats');
+      setChatsLoaded(true);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [isLoggedIn, chatsLoaded, socket]);
 
   // Генерация бейджа с количеством непрочитанных сообщений для панели задач
   function generateBadgeDataUrl(count) {
@@ -3395,6 +3561,7 @@ useEffect(() => {
 
     setIsLoggedIn(false);
     setCurrentUser(null);
+    setChatsLoaded(false);
     setChats([]);
     setMessages([]);
     setActiveChatId(null);
@@ -3633,10 +3800,12 @@ useEffect(() => {
         loadAdminUsers();
         loadAdminStats();
       } else {
-        alert('Ошибка удаления пользователя');
+        const data = await response.json().catch(() => ({}));
+        alert(data.error || 'Ошибка удаления пользователя');
       }
     } catch (err) {
       console.error('Ошибка удаления:', err);
+      alert('Ошибка удаления пользователя');
     }
   };
 
@@ -3977,6 +4146,7 @@ useEffect(() => {
           // Сохраняем в личную библиотеку фонов и сразу применяем
           const id = await saveCustomBg(dataUrl);
           setCustomBackgrounds(await getAllCustomBgs());
+          markNewYearBgOverridden();
           setActiveCustomBgUrl(dataUrl);
           setUserUiSettings(prev => ({ ...prev, chatBackground: 0, chatBackgroundImage: null, chatBackgroundCustomId: id }));
         } catch (err) {
@@ -3991,8 +4161,22 @@ useEffect(() => {
     reader.readAsDataURL(file);
   };
 
+  // Ручной выбор фона отменяет новогодний авто-фон до следующего декабря:
+  // запоминаем ключ сезона. «Авто» в настройках снимает эту пометку.
+  const markNewYearBgOverridden = () => {
+    if (!isSnowSeason()) return;
+    localStorage.setItem('chat_newyear_bg_off', getSeasonKey());
+  };
+
+  // «Авто» снова разрешает сезонный фон
+  const resetNewYearBgOverride = () => {
+    localStorage.removeItem('chat_newyear_bg_off');
+    setSeasonTick(t => t + 1);
+  };
+
   // Выбрать фон из библиотеки
   const selectCustomBackground = (bg) => {
+    markNewYearBgOverridden();
     setActiveCustomBgUrl(bg.dataUrl);
     setUserUiSettings(prev => ({ ...prev, chatBackground: 0, chatBackgroundImage: null, chatBackgroundCustomId: bg.id }));
   };
@@ -4046,6 +4230,7 @@ useEffect(() => {
         
         setProfileData({
           username: data.user.username || '',
+          email: data.user.email || '',
           birthDate: data.user.birth_date || '',
           about: data.user.about || '',
           avatar: data.user.avatar || '',
@@ -4079,6 +4264,7 @@ useEffect(() => {
         body: JSON.stringify({
           userId: currentUser.id,
           username: profileData.username || null,
+          email: profileData.email || null,
           birthDate: profileData.birthDate || null,
           about: profileData.about || null,
           mobilePhone: profileData.mobilePhone || null,
@@ -4095,6 +4281,20 @@ useEffect(() => {
           about: data.user.about || prev.about,
           status_text: data.user.status_text || ''
         }));
+        // Обновляем сохранённые данные для быстрого входа (email мог измениться)
+        if (data.user.email) {
+          try {
+            localStorage.setItem('chat_credentials_email', JSON.stringify({ email: data.user.email }));
+            const savedData = localStorage.getItem(STORAGE_KEY);
+            if (savedData) {
+              const parsed = JSON.parse(savedData);
+              parsed.email = data.user.email;
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+            }
+          } catch (e) {
+            console.error('Ошибка обновления сохранённого email:', e);
+          }
+        }
         setShowProfileModal(false);
       } else {
         const error = await response.json();
@@ -7664,7 +7864,7 @@ return parts.length > 0 ? parts : text;
     if (!confirm('Вы уверены, что хотите удалить это бронирование?')) return;
 
     try {
-      const response = await fetch(`${SOCKET_URL}/api/meeting-room/bookings/${bookingId}?adminId=${currentUser.id}`, {
+      const response = await fetch(`${SOCKET_URL}/api/meeting-room/bookings/${bookingId}?userId=${currentUser.id}`, {
         method: 'DELETE'
       });
 
@@ -7699,7 +7899,8 @@ return parts.length > 0 ? parts : text;
           startTime: meetingForm.startTime,
           endTime: meetingForm.endTime,
           participants: selectedMeetingParticipants,
-          reminderMinutes: meetingForm.reminderMinutes || null
+          reminderMinutes: meetingForm.reminderMinutes || null,
+          organizerId: currentUser.id
         })
       });
 
@@ -9531,6 +9732,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
         </video>
         {/* Затемнение поверх видео */}
         <div className="login-video-overlay"></div>
+        {showSnow && <SnowOverlay force={snowParam === 'on' || snowMode === 'on'} />}
 
         <div className="login-box auth-box">
           <h1>🍦 Чат УРСА</h1>
@@ -10205,7 +10407,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
             <div className="modal-body notifications-body">
               {/* Дни рождения */}
               <div className="notifications-section">
-                <div className="notifications-section-header" onClick={() => toggleSection('birthdays')} style={{ cursor: 'pointer' }}>
+                <div className="notifications-section-header" role="button" tabIndex={0} aria-expanded={!!expandedSections.birthdays} onKeyDown={activateOnKey(() => toggleSection('birthdays'))} onClick={() => toggleSection('birthdays')} style={{ cursor: 'pointer' }}>
                   <div className="section-header-left">
                     <h4>🎂 Дни рождения</h4>
                     <span className="notifications-count">{upcomingNotifications.birthdays.length}</span>
@@ -10239,7 +10441,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
 
               {/* Задачи */}
               <div className="notifications-section">
-                <div className="notifications-section-header" onClick={() => toggleSection('tasks')} style={{ cursor: 'pointer' }}>
+                <div className="notifications-section-header" role="button" tabIndex={0} aria-expanded={!!expandedSections.tasks} onKeyDown={activateOnKey(() => toggleSection('tasks'))} onClick={() => toggleSection('tasks')} style={{ cursor: 'pointer' }}>
                   <div className="section-header-left">
                     <h4>📋 Задачи</h4>
                     <span className="notifications-count">{upcomingNotifications.tasks.length}</span>
@@ -10277,7 +10479,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
 
               {/* Общие задачи */}
               <div className="notifications-section">
-                <div className="notifications-section-header" onClick={() => toggleSection('sharedTasks')} style={{ cursor: 'pointer' }}>
+                <div className="notifications-section-header" role="button" tabIndex={0} aria-expanded={!!expandedSections.sharedTasks} onKeyDown={activateOnKey(() => toggleSection('sharedTasks'))} onClick={() => toggleSection('sharedTasks')} style={{ cursor: 'pointer' }}>
                   <div className="section-header-left">
                     <h4>📥 Задачи от других</h4>
                     <span className="notifications-count">{upcomingNotifications.sharedTasks.length}</span>
@@ -11127,7 +11329,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
             <span className="chats-search-results-count">
               Найдено: {userSearchResults.length + searchMessagesTotal + wikiResults.length + fileResults.length}
             </span>
-            <button className="search-clear-btn" onClick={handleCloseSearch}>✕</button>
+            <button className="search-clear-btn" aria-label="Очистить поиск" onClick={handleCloseSearch}>✕</button>
           </div>
         )}
 
@@ -11153,6 +11355,42 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
             />
             {isSearching && <span className="chats-search-loading">🔍</span>}
           </div>
+
+          {showNewYear && (
+            <div className="ny-sidebar-banner">
+              <span className="ny-sidebar-tree" aria-hidden="true">🎄</span>
+              <div className="ny-sidebar-banner-text">
+                <span className="ny-banner-eyebrow">
+                  {nyCountdown.greeting ? 'С Новым годом' : 'До Нового года'}
+                </span>
+                {nyCountdown.greeting ? (
+                  <span className="ny-banner-greeting">Пусть год будет добрым и тёплым</span>
+                ) : (
+                  <span className="ny-banner-count">
+                    <span className="ny-banner-days">{nyCountdown.days}</span>
+                    <span className="ny-banner-unit">{pluralDays(nyCountdown.days)}</span>
+                  </span>
+                )}
+                {nyProgress !== null && (
+                  <span
+                    className={`ny-banner-progress${nyProgress > 0.02 ? ' is-filled' : ''}`}
+                    aria-hidden="true"
+                  >
+                    <span style={{ width: `${Math.round(nyProgress * 100)}%` }} />
+                  </span>
+                )}
+              </div>
+              {!nyCountdown.greeting && (
+                <>
+                  <span className="ny-banner-flake" aria-hidden="true">❄</span>
+                  <span className="ny-banner-flake ny-banner-flake--small" aria-hidden="true">❄</span>
+                </>
+              )}
+              <span className="ny-banner-sparks" aria-hidden="true">
+                <span /><span /><span />
+              </span>
+            </div>
+          )}
 
           {(searchResults.length > 0 || wikiResults.length > 0 || fileResults.length > 0) && (
             <div className="search-tabs" onWheel={handleSearchTabsWheel}>
@@ -11253,9 +11491,9 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                     </div>
                   ))}
                   <div className="search-nav-controls">
-                    <button className="search-nav-btn" onClick={handleSearchPrev}>↑</button>
+                    <button className="search-nav-btn" aria-label="Предыдущий результат" onClick={handleSearchPrev}>↑</button>
                     <span className="search-count">{currentSearchIndex + 1} / {searchResults.length}</span>
-                    <button className="search-nav-btn" onClick={handleSearchNext}>↓</button>
+                    <button className="search-nav-btn" aria-label="Следующий результат" onClick={handleSearchNext}>↓</button>
                   </div>
                 </div>
               )}
@@ -11306,6 +11544,18 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                 </div>
               )}
             </div>
+          ) : !chatsLoaded ? (
+            <div className="chats-list chats-skeleton" aria-busy="true" aria-label="Загрузка чатов">
+              {[0, 1, 2, 3, 4, 5].map(i => (
+                <div key={i} className="chat-item chat-item-skeleton">
+                  <div className="skeleton-avatar" />
+                  <div className="chat-info">
+                    <div className="skeleton-line skeleton-title" />
+                    <div className="skeleton-line skeleton-desc" />
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : (
             <div className="chats-list">
               {chats.sort(compareChatsPinnedFirst).map(chat => {
@@ -11331,43 +11581,56 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                         p => p.username !== currentUser?.username
                       );
                       return otherUser ? (
-                        <div className="chat-avatar-wrapper">
-                          <img
-                            src={otherUser.avatar || chat.avatar || 'https://ui-avatars.com/api/?name=' + encodeURIComponent(otherUser.username)}
-                            alt={otherUser.username}
-                            className="chat-avatar"
-                            onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(e.target.alt || 'U')}`; }}
-                          />
-                          <span className={`chat-status-indicator ${otherUser.status === 'online' ? 'online' : ''}`}></span>
-                        </div>
-                      ) : (
-                        <div className="chat-icon">{getChatIcon(chat)}</div>
-                      );
-                    })()
-                  ) : chat.type === 'general' && chat.avatar ? (
+                  <div className="chat-avatar-wrapper avatar-frame">
                     <img
-                      src={chat.avatar}
-                      alt="Общий чат"
+                      src={otherUser.avatar || chat.avatar || 'https://ui-avatars.com/api/?name=' + encodeURIComponent(otherUser.username)}
+                      alt={otherUser.username}
                       className="chat-avatar"
                       onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(e.target.alt || 'U')}`; }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (currentUser?.is_admin === 1) {
-                          handleViewUserProfile({
-                            id: 'general',
-                            username: 'Общий чат',
-                            avatar: chat.avatar,
-                            isGeneralChat: true
-                          });
-                        }
-                      }}
-                      style={{ cursor: currentUser?.is_admin === 1 ? 'pointer' : 'default' }}
-                      title={currentUser?.is_admin === 1 ? 'Настройки общего чата' : ''}
                     />
-                  ) : chat.avatar ? (
-                    <img src={chat.avatar} alt={chat.name} className="chat-avatar" onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(e.target.alt || 'U')}`; }} />
-                  ) : (
+                    <span className={`chat-status-indicator ${otherUser.status === 'online' ? 'online' : ''}`}></span>
+                    <span className="santa-hat" aria-hidden="true" />
+                  </div>
+                ) : (
+                  <span className="avatar-frame">
                     <div className="chat-icon">{getChatIcon(chat)}</div>
+                    <span className="santa-hat" aria-hidden="true" />
+                  </span>
+                );
+                    })()
+                  ) : chat.type === 'general' && chat.avatar ? (
+                    <span className="avatar-frame">
+                      <img
+                        src={chat.avatar}
+                        alt="Общий чат"
+                        className="chat-avatar"
+                        onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(e.target.alt || 'U')}`; }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (currentUser?.is_admin === 1) {
+                            handleViewUserProfile({
+                              id: 'general',
+                              username: 'Общий чат',
+                              avatar: chat.avatar,
+                              isGeneralChat: true
+                            });
+                          }
+                        }}
+                        style={{ cursor: currentUser?.is_admin === 1 ? 'pointer' : 'default' }}
+                        title={currentUser?.is_admin === 1 ? 'Настройки общего чата' : ''}
+                      />
+                      <span className="santa-hat" aria-hidden="true" />
+                    </span>
+                  ) : chat.avatar ? (
+                    <span className="avatar-frame">
+                      <img src={chat.avatar} alt={chat.name} className="chat-avatar" onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(e.target.alt || 'U')}`; }} />
+                      <span className="santa-hat" aria-hidden="true" />
+                    </span>
+                  ) : (
+                    <span className="avatar-frame">
+                      <div className="chat-icon">{getChatIcon(chat)}</div>
+                      <span className="santa-hat" aria-hidden="true" />
+                    </span>
                   )}
                   <div className="chat-info">
                     <div className="chat-name-row">
@@ -11444,7 +11707,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
           <div className="users-section">
             <div className="section-header">
               <span>Пользователи</span>
-              <button className="icon-btn small" onClick={() => setShowUsersList(false)}>✕</button>
+              <button className="icon-btn small" aria-label="Закрыть список пользователей" onClick={() => setShowUsersList(false)}>✕</button>
             </div>
             <div className="users-list">
               {users.map(user => (
@@ -11473,6 +11736,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
         {activeChat ? (
           <div className="chat-view-container">
             <header className="chat-header-main">
+              {showNewYear && <Garland />}
               <div className="chat-header-top">
               {/* Кнопка «назад к списку чатов» — только на мобильных */}
               {windowWidth <= 768 && showChatList === false && (
@@ -11492,28 +11756,35 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                       p => p.username !== currentUser?.username
                     );
                     return otherUser ? (
-                      <img
-                        src={otherUser.avatar || activeChat.avatar || 'https://ui-avatars.com/api/?name=' + encodeURIComponent(otherUser.username)}
-                        alt={otherUser.username}
-                        className="chat-header-avatar"
-                        onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(e.target.alt || 'U')}`; }}
-                        onClick={() => {
-                          handleViewUserProfile({
-                            id: otherUser.id,
-                            username: otherUser.username,
-                            avatar: otherUser.avatar,
-                            status: otherUser.status
-                          });
-                        }}
-                        style={{ cursor: 'pointer' }}
-                        title="Посмотреть профиль"
-                      />
+                      <span className="avatar-frame avatar-frame--header">
+                        <img
+                          src={otherUser.avatar || activeChat.avatar || 'https://ui-avatars.com/api/?name=' + encodeURIComponent(otherUser.username)}
+                          alt={otherUser.username}
+                          className="chat-header-avatar"
+                          onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(e.target.alt || 'U')}`; }}
+                          onClick={() => {
+                            handleViewUserProfile({
+                              id: otherUser.id,
+                              username: otherUser.username,
+                              avatar: otherUser.avatar,
+                              status: otherUser.status
+                            });
+                          }}
+                          style={{ cursor: 'pointer' }}
+                          title="Посмотреть профиль"
+                        />
+                        <span className="santa-hat" aria-hidden="true" />
+                      </span>
                     ) : (
-                      <span className="chat-icon-large">{getChatIcon(activeChat)}</span>
+                      <span className="avatar-frame avatar-frame--header">
+                        <span className="chat-icon-large">{getChatIcon(activeChat)}</span>
+                        <span className="santa-hat" aria-hidden="true" />
+                      </span>
                     );
                   })()
                 ) : activeChat.type === 'general' ? (
                   <div
+                    className="avatar-frame avatar-frame--header"
                     onClick={() => {
                       if (currentUser?.is_admin === 1) {
                         handleViewUserProfile({
@@ -11537,18 +11808,23 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                     ) : (
                       <span className="chat-icon-large">{getChatIcon(activeChat)}</span>
                     )}
+                    <span className="santa-hat" aria-hidden="true" />
                   </div>
                 ) : activeChat.type === 'group' ? (
-                  <div style={{ cursor: 'pointer' }} title="Просмотр аватара">
+                  <div className="avatar-frame avatar-frame--header" style={{ cursor: 'pointer' }} title="Просмотр аватара">
                     {activeChat.avatar ? (
                       <img src={activeChat.avatar} alt={activeChat.name} className="chat-header-avatar" onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(e.target.alt || 'U')}`; }} onClick={() => setShowGroupInfo(true)} />
                     ) : (
                       <span className="chat-icon-large" onClick={() => setShowGroupInfo(true)}>{getChatIcon(activeChat)}</span>
                     )}
                     <input id={`group-avatar-${activeChat.id}`} type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => handleUploadGroupChatAvatar(e, activeChat.id)} />
+                    <span className="santa-hat" aria-hidden="true" />
                   </div>
                 ) : (
-                  <span className="chat-icon-large">{getChatIcon(activeChat)}</span>
+                  <span className="avatar-frame avatar-frame--header">
+                    <span className="chat-icon-large">{getChatIcon(activeChat)}</span>
+                    <span className="santa-hat" aria-hidden="true" />
+                  </span>
                 )}
                 <div>
                   <h2>{getChatDisplayName(activeChat)}</h2>
@@ -11626,6 +11902,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                       <button
                         className="chat-search-btn"
                         title="Аудиозвонок"
+                        aria-label="Аудиозвонок"
                         onClick={() => callApi.startCall(other, 'audio')}
                       >
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -11635,6 +11912,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                       <button
                         className="chat-search-btn"
                         title="Видеозвонок"
+                        aria-label="Видеозвонок"
                         onClick={() => callApi.startCall(other, 'video')}
                       >
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -11649,6 +11927,8 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   className={`chat-search-btn ${chatSearchActive ? 'active' : ''}`}
                   onClick={toggleChatSearch}
                   title="Поиск в чате"
+                  aria-label="Поиск в чате"
+                  aria-pressed={chatSearchActive}
                 >
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <circle cx="11" cy="11" r="8"/>
@@ -11659,6 +11939,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   className="chat-menu-btn"
                   onClick={handleOpenChatMenu}
                   title="Меню чата"
+                  aria-label="Меню чата"
                 >
                   ⋮
                 </button>
@@ -11689,7 +11970,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                     autoFocus
                   />
                   {chatSearchQuery && (
-                    <button className="chat-search-clear" onClick={() => { setChatSearchQuery(''); setChatSearchResults([]); setChatSearchTotal(0); setChatSearchIndex(-1); }}>✕</button>
+                    <button className="chat-search-clear" aria-label="Очистить поиск" onClick={() => { setChatSearchQuery(''); setChatSearchResults([]); setChatSearchTotal(0); setChatSearchIndex(-1); }}>✕</button>
                   )}
                 </div>
                 {chatSearchResults.length > 0 && (
@@ -11698,15 +11979,15 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                       {chatSearchIndex + 1} / {chatSearchResults.length}
                       {chatSearchTotal > chatSearchResults.length && ` · найдено ${chatSearchTotal}`}
                     </span>
-                    <button className="chat-search-nav" onClick={handleChatSearchPrev} disabled={chatSearchResults.length <= 1}>↑</button>
-                    <button className="chat-search-nav" onClick={handleChatSearchNext} disabled={chatSearchResults.length <= 1}>↓</button>
-                    <button className="chat-search-close" onClick={toggleChatSearch}>✕</button>
+                    <button className="chat-search-nav" aria-label="Предыдущее совпадение" onClick={handleChatSearchPrev} disabled={chatSearchResults.length <= 1}>↑</button>
+                    <button className="chat-search-nav" aria-label="Следующее совпадение" onClick={handleChatSearchNext} disabled={chatSearchResults.length <= 1}>↓</button>
+                    <button className="chat-search-close" aria-label="Закрыть поиск" onClick={toggleChatSearch}>✕</button>
                   </div>
                 )}
                 {chatSearchQuery.trim().length >= 2 && chatSearchResults.length === 0 && chatSearchActive && (
                   <div className="chat-search-meta">
-                    <span className="chat-search-count">Нет результатов</span>
-                    <button className="chat-search-close" onClick={() => { setChatSearchActive(false); setChatSearchQuery(''); setChatSearchResults([]); setChatSearchTotal(0); setChatSearchIndex(-1); }}>✕</button>
+                    <span className="chat-search-count empty-state">Нет результатов</span>
+                    <button className="chat-search-close" aria-label="Закрыть поиск" onClick={() => { setChatSearchActive(false); setChatSearchQuery(''); setChatSearchResults([]); setChatSearchTotal(0); setChatSearchIndex(-1); }}>✕</button>
                   </div>
                 )}
               </div>
@@ -11723,7 +12004,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
               onDrop={handleMessagesDrop}
             >
               {historyUi.loadingMore && (
-                <div className="history-loading">⏳ Загружаем историю…</div>
+                <div className="history-loading"><span className="inline-spinner" aria-hidden="true" /> Загружаем историю…</div>
               )}
               {!historyUi.hasMore && !historyUi.loadingMore && (
                 <div className="history-start">— Начало переписки —</div>
@@ -11735,7 +12016,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   {['creator', 'admin'].includes(getMyGroupRole()) && (
                     <>
                       <button className="group-announcement-edit" onClick={() => { setAnnouncementDraft(activeChat.announcement); setShowAnnouncementEditor(true); }} title="Изменить">✏️</button>
-                      <button className="group-announcement-remove" onClick={handleClearAnnouncement} title="Удалить">✕</button>
+                      <button className="group-announcement-remove" aria-label="Удалить объявление" onClick={handleClearAnnouncement} title="Удалить">✕</button>
                     </>
                   )}
                 </div>
@@ -12171,7 +12452,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   >
                     ➤ Переслать
                   </button>
-                  <button className="selection-btn" onClick={exitSelectionMode} title="Отменить выбор">✕</button>
+                  <button className="selection-btn" aria-label="Отменить выбор" onClick={exitSelectionMode} title="Отменить выбор">✕</button>
                 </div>
               )}
               {/* Inline reply preview — над формой ввода */}
@@ -12180,7 +12461,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   <div className="inline-reply-bar">
                     <span className="inline-reply-icon">↩</span>
                     <span className="inline-reply-label">Ответ на сообщение от {replyToMessage.senderName}</span>
-                    <button type="button" className="inline-reply-cancel" onClick={cancelReply} title="Отменить ответ">✕</button>
+                    <button type="button" className="inline-reply-cancel" aria-label="Отменить ответ" onClick={cancelReply} title="Отменить ответ">✕</button>
                   </div>
                   <p className="inline-reply-text">{stripStickerMarkers(replyToMessage.text)}</p>
                 </div>
@@ -12253,7 +12534,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                 <div className="edit-mode-indicator">
                   <span className="edit-mode-icon">✏️</span>
                   <span className="edit-mode-text">Режим редактирования</span>
-                  <button type="button" className="edit-mode-cancel" onClick={cancelEditMessage} title="Отменить редактирование">✕</button>
+                  <button type="button" className="edit-mode-cancel" aria-label="Отменить редактирование" onClick={cancelEditMessage} title="Отменить редактирование">✕</button>
                 </div>
               )}
               <input
@@ -12286,16 +12567,16 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   </svg>
                 </button>
                 {showAddMenu && (
-                  <div className="add-menu-dropdown">
-                    <div className="chat-menu-item" onClick={(e) => { e.preventDefault(); fileInputRef.current?.click(); setShowAddMenu(false); }}>
+                  <div className="add-menu-dropdown" role="menu">
+                    <div className="chat-menu-item" role="menuitem" tabIndex={0} onClick={(e) => { e.preventDefault(); fileInputRef.current?.click(); setShowAddMenu(false); }} onKeyDown={activateOnKey((e) => { fileInputRef.current?.click(); setShowAddMenu(false); })}>
                       <span className="menu-icon"><PaperclipIcon /></span>
                       Прикрепить файл
                     </div>
-                    <div className="chat-menu-item" onClick={(e) => { e.preventDefault(); setShowPollModal(true); setShowAddMenu(false); }}>
+                    <div className="chat-menu-item" role="menuitem" tabIndex={0} onClick={(e) => { e.preventDefault(); setShowPollModal(true); setShowAddMenu(false); }} onKeyDown={activateOnKey(() => { setShowPollModal(true); setShowAddMenu(false); })}>
                       <span className="menu-icon"><ChartIcon /></span>
                       Создать опрос
                     </div>
-                    <div className="chat-menu-item" onClick={(e) => { e.preventDefault(); openScheduleMessage(); }} title="Отправить сообщение в указанное время">
+                    <div className="chat-menu-item" role="menuitem" tabIndex={0} onClick={(e) => { e.preventDefault(); openScheduleMessage(); }} onKeyDown={activateOnKey(() => openScheduleMessage())} title="Отправить сообщение в указанное время">
                       <span className="menu-icon"><ClockIcon /></span>
                       Отправить позже
                     </div>
@@ -12307,7 +12588,8 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                 className={`message-input-contenteditable ${isEditMode ? 'edit-mode-active' : ''}${isGroupWriteBlocked() ? ' input-blocked' : ''}`}
                 contentEditable={!isGroupWriteBlocked()}
                 suppressContentEditableWarning
-                data-placeholder="Введите сообщение..."
+                data-placeholder={showNewYear ? NY_PLACEHOLDERS[nyPlaceholderIdx] : 'Введите сообщение...'}
+                onFocus={() => setInputFocused(true)}
                 onContextMenu={handleInputContextMenu}
                 onPaste={handleImagePaste}
                 onKeyDown={handleInputKeyDown}
@@ -12338,6 +12620,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   }, 1000);
                 }}
                 onBlur={() => {
+                  setInputFocused(false);
                   // Сохраняем черновик при потере фокуса полем ввода
                   if (activeChatId && inputText) {
                     setMessageDrafts(prev => ({
@@ -12368,6 +12651,8 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                     }
                   }}
                   title="Смайлы"
+                  aria-label="Смайлы"
+                  aria-expanded={showEmojiPicker}
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <circle cx="12" cy="12" r="10"/>
@@ -12377,8 +12662,8 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   </svg>
                 </button>
                 )}
-                <button type="submit" disabled={isUploading || isGroupWriteBlocked() || (!hasInputContent() && selectedFiles.length === 0)}>
-                  {isUploading ? '⏳' : '➤'}
+                <button type="submit" aria-label={isUploading ? 'Отправка...' : 'Отправить сообщение'} aria-busy={isUploading} disabled={isUploading || isGroupWriteBlocked() || (!hasInputContent() && selectedFiles.length === 0)}>
+                  {isUploading ? <span className="inline-spinner" aria-hidden="true" /> : '➤'}
                 </button>
               </div>
             </form>
@@ -12393,7 +12678,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                 {activeChat?.type === 'direct' && activeChat.participantsDetails && (() => {
                   const otherUser = activeChat.participantsDetails.find(p => p.username !== currentUser?.username);
                   return (
-                    <div className="chat-menu-item" onClick={handleViewUserInfo}>
+                    <div className="chat-menu-item" role="menuitem" tabIndex={0} onClick={handleViewUserInfo} onKeyDown={activateOnKey(handleViewUserInfo)}>
                       <span className="menu-icon">
                         {otherUser ? (
                           <img src={otherUser.avatar || activeChat.avatar || 'https://ui-avatars.com/api/?name=' + encodeURIComponent(otherUser.username)} alt={otherUser.username} className="menu-avatar" onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(e.target.alt || 'U')}`; }} />
@@ -12406,21 +12691,21 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   );
                 })()}
                 {activeChat?.type !== 'direct' && (
-                  <div className="chat-menu-item" onClick={handleViewUserInfo}>
+                  <div className="chat-menu-item" role="menuitem" tabIndex={0} onClick={handleViewUserInfo} onKeyDown={activateOnKey(handleViewUserInfo)}>
                     <span className="menu-icon"><span className="emoji-animated">👤</span></span>
                     <span>Информация о пользователе</span>
                   </div>
                 )}
-                <div className="chat-menu-item" onClick={handleViewMedia}>
+                <div className="chat-menu-item" role="menuitem" tabIndex={0} onClick={handleViewMedia} onKeyDown={activateOnKey(handleViewMedia)}>
                   <span className="menu-icon"><span className="emoji-animated">🖼️</span></span>
                   <span>Медиафайлы</span>
                 </div>
-                <div className="chat-menu-item" onClick={handleViewDocuments}>
+                <div className="chat-menu-item" role="menuitem" tabIndex={0} onClick={handleViewDocuments} onKeyDown={activateOnKey(handleViewDocuments)}>
                   <span className="menu-icon"><span className="emoji-animated">📄</span></span>
                   <span>Документы</span>
                 </div>
                 {(activeChat?.type === 'direct' || activeChat?.type === 'group') && (
-                  <div className={`chat-menu-item ${e2eeEnabled[activeChatId] ? 'active-e2ee' : ''}`} onClick={handleToggleE2EE}>
+                  <div className={`chat-menu-item ${e2eeEnabled[activeChatId] ? 'active-e2ee' : ''}`} role="menuitem" tabIndex={0} onClick={handleToggleE2EE} onKeyDown={activateOnKey(handleToggleE2EE)}>
                     <span className="menu-icon">
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ verticalAlign: 'middle' }}>
                         <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
@@ -12433,25 +12718,25 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                 {activeChat?.type === 'group' && (
                   <>
                     {['creator', 'admin'].includes(getMyGroupRole()) && (
-                      <div className="chat-menu-item" onClick={handleManageParticipants}>
+                      <div className="chat-menu-item" role="menuitem" tabIndex={0} onClick={handleManageParticipants} onKeyDown={activateOnKey(handleManageParticipants)}>
                         <span className="menu-icon"><span className="emoji-animated">👥</span></span>
                         <span>Управление участниками</span>
                       </div>
                     )}
                     {['creator', 'admin'].includes(getMyGroupRole()) && (
-                      <div className="chat-menu-item" onClick={handleOpenGroupSettings}>
+                      <div className="chat-menu-item" role="menuitem" tabIndex={0} onClick={handleOpenGroupSettings} onKeyDown={activateOnKey(handleOpenGroupSettings)}>
                         <span className="menu-icon"><span className="emoji-animated">⚙️</span></span>
                         <span>Настройки группы</span>
                       </div>
                     )}
                     {getMyGroupRole() === 'creator' && (
-                      <div className="chat-menu-item danger" onClick={handleDeleteGroup}>
+                      <div className="chat-menu-item danger" role="menuitem" tabIndex={0} onClick={handleDeleteGroup} onKeyDown={activateOnKey(handleDeleteGroup)}>
                         <span className="menu-icon"><span className="emoji-animated">🗑️</span></span>
                         <span>Удалить группу</span>
                       </div>
                     )}
                     {getMyGroupRole() !== 'creator' && (
-                      <div className="chat-menu-item" onClick={handleLeaveGroup}>
+                      <div className="chat-menu-item" role="menuitem" tabIndex={0} onClick={handleLeaveGroup} onKeyDown={activateOnKey(handleLeaveGroup)}>
                         <span className="menu-icon"><span className="emoji-animated">🚪</span></span>
                         <span>Выйти из группы</span>
                       </div>
@@ -12459,7 +12744,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   </>
                 )}
                 <div className="chat-menu-divider"></div>
-                <div className="chat-menu-item danger" onClick={handleDeleteChat}>
+                <div className="chat-menu-item danger" role="menuitem" tabIndex={0} onClick={handleDeleteChat} onKeyDown={activateOnKey(handleDeleteChat)}>
                   <span className="menu-icon"><span className="emoji-animated">❌</span></span>
                   <span>Удалить чат</span>
                 </div>
@@ -12550,8 +12835,10 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
           </div>
         ) : (
           <div className="no-chat-selected">
-            <h2>Выберите чат для начала общения</h2>
+            {showNewYear && <NewYearEmpty />}
+            <h2>Выберите чат из списка слева</h2>
             <p>Или создайте новый чат</p>
+            {showNewYear && <p className="ny-greeting">С Новым годом!</p>}
             <button onClick={() => setShowNewChatModal(true)}>Создать чат</button>
           </div>
         )}
@@ -12724,7 +13011,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   <h4 className="calendar-month-title">
                     {currentMonth.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' })}
                   </h4>
-                  <button className="calendar-nav-btn" onClick={handleNextMonth}>▶</button>
+                  <button className="calendar-nav-btn" aria-label="Следующий месяц" onClick={handleNextMonth}>▶</button>
                 </div>
 
                 <div className="calendar-grid">
@@ -13515,7 +13802,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                       <div style={{display: 'flex', alignItems: 'center', gap: 6, marginTop: 2}}>
                         <span className="wiki-file-size">({(f.file_size / 1024).toFixed(1)} KB)</span>
                         {wikiEditMode && isAdmin && (
-                          <button className="wiki-file-remove" onClick={() => wikiDeleteFile(wikiActiveArticle.id, f.id)} title="Удалить">✕</button>
+                          <button type="button" className="wiki-file-remove" aria-label="Удалить файл" onClick={() => wikiDeleteFile(wikiActiveArticle.id, f.id)} title="Удалить">✕</button>
                         )}
                       </div>
                     </div>
@@ -13666,6 +13953,69 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                     </div>
                   </div>
 
+                  {/* Падающий снег */}
+                  <div className="settings-section">
+                    <h3>Падающий снег</h3>
+                    <p className="settings-description">
+                      {snowMode === 'auto'
+                        ? 'Авто: включается с 1 декабря по 14 января'
+                        : snowMode === 'on' ? 'Снег идёт постоянно' : 'Снег выключен'}
+                    </p>
+                    <div className="theme-toggle-buttons">
+                      <button
+                        className={`theme-btn ${snowMode === 'auto' ? 'active' : ''}`}
+                        onClick={() => setSnowMode('auto')}
+                      >
+                        ❄️ Авто
+                      </button>
+                      <button
+                        className={`theme-btn ${snowMode === 'on' ? 'active' : ''}`}
+                        onClick={() => setSnowMode('on')}
+                      >
+                        🌨 Включён
+                      </button>
+                      <button
+                        className={`theme-btn ${snowMode === 'off' ? 'active' : ''}`}
+                        onClick={() => setSnowMode('off')}
+                      >
+                        Выключен
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Новогоднее оформление */}
+                  <div className="settings-section">
+                    <h3>Новогоднее оформление</h3>
+                    <p className="settings-description">
+                      {newYearMode === 'auto'
+                        ? 'Авто: включается с 1 декабря по 14 января'
+                        : newYearMode === 'on' ? 'Гирлянда и украшения включены' : 'Украшения выключены'}
+                    </p>
+                    <div className="theme-toggle-buttons">
+                      <button
+                        className={`theme-btn ${newYearMode === 'auto' ? 'active' : ''}`}
+                        onClick={() => setNewYearMode('auto')}
+                      >
+                        🎄 Авто
+                      </button>
+                      <button
+                        className={`theme-btn ${newYearMode === 'on' ? 'active' : ''}`}
+                        onClick={() => setNewYearMode('on')}
+                      >
+                        ✨ Включено
+                      </button>
+                      <button
+                        className={`theme-btn ${newYearMode === 'off' ? 'active' : ''}`}
+                        onClick={() => setNewYearMode('off')}
+                      >
+                        Выключено
+                      </button>
+                    </div>
+                    <div className="ny-settings-preview" aria-hidden="true">
+                      <NewYearEmpty />
+                    </div>
+                  </div>
+
                   {/* Градация размера текста */}
                   <div className="settings-section">
                     <h3>Размер текста</h3>
@@ -13694,6 +14044,38 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   <div className="settings-section">
                     <h3>Фон окна чата</h3>
                     <p className="settings-description">Выберите фон для области сообщений — свои картинки сохраняются в библиотеку</p>
+                    <div className="ny-bg-mode">
+                      <p className="settings-description">
+                        {newYearBgMode === 'auto'
+                          ? (showNewYearBg
+                            ? '🎄 Авто: новогодний фон включён (1 декабря — 14 января)'
+                            : 'Авто: включается с 1 декабря по 14 января')
+                          : newYearBgMode === 'on' ? 'Новогодний фон включён' : 'Новогодний фон выключен'}
+                      </p>
+                      <div className="theme-toggle-buttons">
+                        <button
+                          type="button"
+                          className={`theme-btn ${newYearBgMode === 'auto' ? 'active' : ''}`}
+                          onClick={() => { setNewYearBgMode('auto'); resetNewYearBgOverride(); }}
+                        >
+                          🎄 Авто
+                        </button>
+                        <button
+                          type="button"
+                          className={`theme-btn ${newYearBgMode === 'on' ? 'active' : ''}`}
+                          onClick={() => setNewYearBgMode('on')}
+                        >
+                          ✨ Включён
+                        </button>
+                        <button
+                          type="button"
+                          className={`theme-btn ${newYearBgMode === 'off' ? 'active' : ''}`}
+                          onClick={() => setNewYearBgMode('off')}
+                        >
+                          Выключен
+                        </button>
+                      </div>
+                    </div>
                     <div className="chat-bg-grid">
                         <button
                           type="button"
@@ -13741,6 +14123,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                               key={bg.id}
                               className={`chat-bg-btn ${userUiSettings.chatBackground === bg.id && !userUiSettings.chatBackgroundCustomId && !userUiSettings.chatBackgroundImage ? 'active' : ''}`}
                               onClick={() => {
+                                if (bg.id !== 17) markNewYearBgOverridden();
                                 setActiveCustomBgUrl(null);
                                 setUserUiSettings({...userUiSettings, chatBackground: bg.id, chatBackgroundImage: null, chatBackgroundCustomId: null});
                               }}
@@ -14452,6 +14835,17 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                     onChange={(e) => setProfileData(prev => ({ ...prev, username: e.target.value }))}
                     maxLength={100}
                     placeholder="Иванов Иван Иванович"
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label>📧 Email</label>
+                  <input
+                    type="email"
+                    value={profileData.email}
+                    onChange={(e) => setProfileData(prev => ({ ...prev, email: e.target.value }))}
+                    maxLength={100}
+                    placeholder="your@email.com"
                   />
                 </div>
 
@@ -15622,7 +16016,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
             <div className="modal-body">
               <div className="media-grid">
                 {getChatMediaFiles().length === 0 ? (
-                  <p className="no-media-message">В этом чате нет изображений</p>
+                  <p className="no-media-message empty-state">В этом чате нет изображений</p>
                 ) : (
                   getChatMediaFiles().map(file => (
                     <div key={file.id} className="media-item">
@@ -15668,7 +16062,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
             <div className="modal-body">
               <div className="documents-list">
                 {chatDocuments.length === 0 ? (
-                  <p className="no-documents-message">В этом чате нет документов</p>
+                  <p className="no-documents-message empty-state">В этом чате нет документов</p>
                 ) : (
                   chatDocuments.map(doc => (
                     <div key={doc.id} className="document-item">
@@ -15858,7 +16252,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                       <button className="manage-participant-btn" onClick={() => { if (window.confirm(`Передать владение группой пользователю ${p.username}?`)) handleTransferOwnership(p.id); }} title="Передать владение">👑</button>
                     )}
                     {['creator', 'admin'].includes(getMyGroupRole()) && p.role !== 'creator' && p.id !== currentUser?.id && (
-                      <button className="manage-participant-remove" onClick={() => handleRemoveParticipant(p.id)} title="Удалить из группы">✕</button>
+                      <button className="manage-participant-remove" aria-label="Удалить из группы" onClick={() => handleRemoveParticipant(p.id)} title="Удалить из группы">✕</button>
                     )}
                   </div>
                 </div>
@@ -16149,7 +16543,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
                   <div className="status-emoji-picker-popup" onClick={e => e.stopPropagation()}>
                     <div className="status-emoji-picker-header">
                       <span>Выберите emoji</span>
-                      <button className="status-emoji-close-btn" onClick={() => setShowStatusEmojiPicker(false)}>✕</button>
+                      <button className="status-emoji-close-btn" aria-label="Закрыть" onClick={() => setShowStatusEmojiPicker(false)}>✕</button>
                     </div>
                     <div className="status-emoji-grid">
                       {SAFE_EMOJIS.filter(Boolean).map(emoji => (
@@ -17101,6 +17495,7 @@ const confirmDeleteMessage = async (mode = 'everyone') => {
 
       {/* Ск��рые"��'��'�� ��?�� ���?�����?�?�� ���� ��? ���? ��'��'��'��'� ��'��'?? */}
           {confettiKey > 0 && <ConfettiOverlay key={confettiKey} />}
+          {showSnow && <SnowOverlay force={snowParam === 'on' || snowMode === 'on'} />}
 
         {/* Оверлей звонка (аудио/видео 1:1) */}
         <CallOverlay

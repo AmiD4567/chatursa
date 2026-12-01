@@ -37,7 +37,7 @@
   z-index: 1;
 }
 
-.login-container > *:not(.login-video-bg):not(.login-video-overlay) {
+.login-container > *:not(.login-video-bg):not(.login-video-overlay):not(.snow-overlay) {
   position: relative;
   z-index: 2;
 }

@@ -5,7 +5,7 @@ export default function LogoutConfirmModal({ show, onClose, onConfirm }) {
       <div className="modal-content confirm-modal" onClick={e => e.stopPropagation()}>
         <div className="modal-header">
           <h3>⚠️ Выход из аккаунта</h3>
-          <button onClick={onClose}>✕</button>
+          <button onClick={onClose} aria-label="Закрыть">✕</button>
         </div>
         <div className="modal-body">
           <p className="confirm-message">

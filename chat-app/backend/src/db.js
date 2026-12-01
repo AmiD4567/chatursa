@@ -7,6 +7,7 @@ const fs = require('fs');
 const Database = require('better-sqlite3');
 const { v4: uuidv4 } = require('uuid');
 const cfg = require('./config');
+const { DELETED_USER_ID, DELETED_USERNAME } = require('./utils');
 
 let db = null;
 
@@ -576,6 +577,15 @@ function initDatabase() {
     const botId = 'helper-bot-' + uuidv4().substring(0, 8);
     db.prepare("INSERT INTO users (id, username, avatar, status, is_admin) VALUES (?, ?, ?, 'online', 0)").run(botId, 'Помощник', `${cfg.SERVER_URL}/uploads/ursa.jpg`);
     console.log('Создан помощник');
+  }
+
+  // Служебный аккаунт для авторства сообщений удалённых пользователей.
+  // Без email и пароля — войти под ним невозможно.
+  const deletedUserCheck = db.prepare('SELECT id FROM users WHERE id = ?').get(DELETED_USER_ID);
+  if (!deletedUserCheck) {
+    db.prepare("INSERT INTO users (id, username, avatar, status, is_admin) VALUES (?, ?, ?, 'offline', 0)")
+      .run(DELETED_USER_ID, DELETED_USERNAME, `${cfg.SERVER_URL}/uploads/ursa.jpg`);
+    console.log('Создан служебный аккаунт «Удалённый пользователь»');
   }
 
   // Установим админа для Root

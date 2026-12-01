@@ -146,10 +146,33 @@ app.post('/api/meeting-room/bookings', (req, res) => {
 // Удалить бронирование
 app.delete('/api/meeting-room/bookings/:id', (req, res) => {
   const { id } = req.params;
-  const { adminId } = req.query;
+  // userId — кто выполняет действие; adminId оставлен для обратной совместимости
+  const userId = req.query.userId || req.query.adminId;
 
-  if (!adminId || !checkAdmin(adminId)) {
-    return res.status(403).json({ error: 'Только для админов' });
+  if (!userId) {
+    return res.status(400).json({ error: 'userId обязателен' });
+  }
+
+  const userCheck = db.prepare('SELECT can_book_meeting_room, username, is_admin FROM users WHERE id = ?').get(userId);
+  if (!userCheck) {
+    return res.status(404).json({ error: 'Пользователь не найден' });
+  }
+
+  const isAdmin = userCheck.is_admin === 1;
+  const canBook = userCheck.can_book_meeting_room === 1 || userCheck.username === 'Root';
+
+  if (!canBook && !isAdmin) {
+    return res.status(403).json({ error: 'Нет права на удаление бронирования переговорной' });
+  }
+
+  const booking = db.prepare('SELECT organizer_id FROM meeting_room_bookings WHERE id = ?').get(id);
+  if (!booking) {
+    return res.status(404).json({ error: 'Бронирование не найдено' });
+  }
+
+  // Не-админ может удалять только свои брони
+  if (!isAdmin && String(booking.organizer_id) !== String(userId)) {
+    return res.status(403).json({ error: 'Можно удалять только свои бронирования' });
   }
 
   try {
@@ -176,14 +199,27 @@ app.put('/api/meeting-room/bookings/:id', (req, res) => {
 
   // Проверка права на бронирование
   if (organizerId) {
-    const userCheck = db.prepare('SELECT can_book_meeting_room, username FROM users WHERE id = ?').get(organizerId);
+    const userCheck = db.prepare('SELECT can_book_meeting_room, username, is_admin FROM users WHERE id = ?').get(organizerId);
     if (!userCheck) {
       return res.status(404).json({ error: 'Пользователь не найден' });
     }
 
+    const isAdmin = userCheck.is_admin === 1;
     const canBook = userCheck.can_book_meeting_room === 1 || userCheck.username === 'Root';
-    if (!canBook) {
+
+    if (!canBook && !isAdmin) {
       return res.status(403).json({ error: 'Нет права на бронирование переговорной' });
+    }
+
+    // Не-админ может редактировать только свои брони
+    if (!isAdmin) {
+      const bookingOwner = db.prepare('SELECT organizer_id FROM meeting_room_bookings WHERE id = ?').get(id);
+      if (!bookingOwner) {
+        return res.status(404).json({ error: 'Бронирование не найдено' });
+      }
+      if (String(bookingOwner.organizer_id) !== String(organizerId)) {
+        return res.status(403).json({ error: 'Можно редактировать только свои бронирования' });
+      }
     }
   }
 

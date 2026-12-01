@@ -4,6 +4,7 @@
  */
 const path = require('path');
 const fs = require('fs');
+const { DELETED_USER_ID } = require('../utils');
 
 module.exports = function register(app, deps) {
   const { db, io, onlineUsers, UPLOADS_PATH, decryptText, uuidv4, bcrypt, speakeasy, QRCode, admin, checkAdmin, emitToUser, getChatWithDetails } = deps;
@@ -28,7 +29,7 @@ app.get('/api/admin/stats', (req, res) => {
     return res.status(403).json({ error: 'Доступ запрещён' });
   }
   
-  const totalUsers = db.prepare('SELECT COUNT(*) as count FROM users').get()?.count || 0;
+  const totalUsers = db.prepare("SELECT COUNT(*) as count FROM users WHERE id != 'deleted-user'").get()?.count || 0;
   const totalMessages = db.prepare('SELECT COUNT(*) as count FROM messages').get()?.count || 0;
   const totalFiles = db.prepare('SELECT COUNT(*) as count FROM messages WHERE file_data IS NOT NULL').get()?.count || 0;
   const onlineUsersCount = Array.from(onlineUsers).length;
@@ -112,7 +113,7 @@ app.get('/api/admin/users', (req, res) => {
     return res.status(403).json({ error: 'Доступ запрещён' });
   }
 
-  const userList = db.prepare('SELECT id, username, email, full_name, status, is_admin, created_at, last_seen, host, ip_address, can_book_meeting_room, can_edit_wiki, app_version FROM users ORDER BY username').all().map(row => ({
+  const userList = db.prepare("SELECT id, username, email, full_name, status, is_admin, created_at, last_seen, host, ip_address, can_book_meeting_room, can_edit_wiki, app_version FROM users WHERE id != 'deleted-user' ORDER BY username").all().map(row => ({
     id: row.id,
     username: row.username,
     email: row.email,
@@ -164,18 +165,137 @@ app.delete('/api/admin/users/:userId', (req, res) => {
   if (!checkAdmin(adminId)) {
     return res.status(403).json({ error: 'Доступ запрещён' });
   }
-  
-  // Удаляем сообщения
-  db.run('DELETE FROM messages WHERE sender_id = ?', [userId]);
-  // Удаляем участников
-  db.run('DELETE FROM chat_participants WHERE user_id = ?', [userId]);
-  // Удаляем задачи
-  db.run('DELETE FROM calendar_tasks WHERE user_id = ?', [userId]);
-  // Удаляем шаринги
-  db.run('DELETE FROM task_shares WHERE from_user_id = ? OR to_user_id = ?', [userId, userId]);
-  // Удаляем пользователя
-  db.run('DELETE FROM users WHERE id = ?', [userId]);
 
+  if (!userId) {
+    return res.status(400).json({ error: 'userId обязателен' });
+  }
+
+  if (userId === adminId) {
+    return res.status(400).json({ error: 'Нельзя удалить собственный аккаунт' });
+  }
+
+  if (userId === DELETED_USER_ID || userId === 'ai-agent') {
+    return res.status(400).json({ error: 'Служебный аккаунт удалить нельзя' });
+  }
+
+  const target = db.prepare('SELECT id, username FROM users WHERE id = ?').get(userId);
+  if (!target) {
+    return res.status(404).json({ error: 'Пользователь не найден' });
+  }
+
+  if (target.username === 'Root') {
+    return res.status(400).json({ error: 'Нельзя удалить аккаунт Root' });
+  }
+
+  // Всё удаление — одной транзакцией: при любой ошибке изменения откатываются.
+  // Иначе промежуточные DELETE фиксировались бы и данные терялись частично.
+  const removeUser = db.transaction(() => {
+    // 1. Группы, где пользователь был владельцем: передаём владение
+    const ownedGroups = db.prepare(`
+      SELECT cp.chat_id AS chatId
+      FROM chat_participants cp
+      JOIN chats c ON c.id = cp.chat_id
+      WHERE cp.user_id = ? AND cp.role = 'creator' AND c.type = 'group'
+    `).all(userId);
+
+    for (const { chatId } of ownedGroups) {
+      const successor = db.prepare(`
+        SELECT user_id AS userId
+        FROM chat_participants
+        WHERE chat_id = ? AND user_id != ?
+        ORDER BY joined_at ASC, rowid ASC
+        LIMIT 1
+      `).get(chatId, userId);
+
+      if (successor) {
+        db.run("UPDATE chat_participants SET role = 'creator' WHERE chat_id = ? AND user_id = ?", [chatId, successor.userId]);
+        continue;
+      }
+
+      // Участников не осталось — группа больше не нужна
+      const msgIds = db.prepare('SELECT id FROM messages WHERE chat_id = ?').all(chatId).map(r => r.id);
+      const delReads = db.prepare('DELETE FROM message_reads WHERE message_id = ?');
+      const delUnread = db.prepare('DELETE FROM unread_messages WHERE message_id = ?');
+      const delHidden = db.prepare('DELETE FROM message_hidden WHERE message_id = ?');
+      for (const msgId of msgIds) {
+        delReads.run(msgId);
+        delUnread.run(msgId);
+        delHidden.run(msgId);
+      }
+      db.run('DELETE FROM messages WHERE chat_id = ?', [chatId]);
+      db.run('DELETE FROM unread_messages WHERE chat_id = ?', [chatId]);
+      db.run('DELETE FROM scheduled_messages WHERE chat_id = ?', [chatId]);
+      db.run('DELETE FROM polls WHERE chat_id = ?', [chatId]);
+      db.run('DELETE FROM chat_user_settings WHERE chat_id = ?', [chatId]);
+      db.run('DELETE FROM group_e2ee_keys WHERE chat_id = ?', [chatId]);
+      db.run('DELETE FROM chat_participants WHERE chat_id = ?', [chatId]);
+      db.run('DELETE FROM chats WHERE id = ?', [chatId]);
+    }
+
+    // 2. Личные чаты: переписка у собеседника сохраняется, участник подменяется
+    // служебным аккаунтом. OR IGNORE — если он уже там (удалён второй собеседник),
+    // строку затем уберёт шаг 3.
+    db.run(`
+      UPDATE OR IGNORE chat_participants
+      SET user_id = ?
+      WHERE user_id = ? AND chat_id IN (SELECT id FROM chats WHERE type = 'direct')
+    `, [DELETED_USER_ID, userId]);
+
+    // 3. Остальные участия в чатах
+    db.run('DELETE FROM chat_participants WHERE user_id = ?', [userId]);
+
+    // 4. Авторство сообщений
+    db.run('UPDATE messages SET sender_id = ? WHERE sender_id = ?', [DELETED_USER_ID, userId]);
+    db.run('UPDATE messages SET pinned_by = NULL WHERE pinned_by = ?', [userId]);
+    db.run('UPDATE messages SET deleted_by = NULL WHERE deleted_by = ?', [userId]);
+
+    // 5. Брони переговорной сохраняем, отвязывая организатора
+    db.run('UPDATE meeting_room_bookings SET organizer_id = NULL WHERE organizer_id = ?', [userId]);
+    db.run('DELETE FROM meeting_room_booking_participants WHERE user_id = ?', [userId]);
+
+    // 6. Пользовательские данные без внешних ключей на users
+    db.run('DELETE FROM calendar_tasks WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM task_shares WHERE from_user_id = ? OR to_user_id = ?', [userId, userId]);
+    db.run('DELETE FROM chat_user_settings WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM unread_messages WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM message_reads WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM message_hidden WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM group_e2ee_keys WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM poll_votes WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM announcement_reads WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM wiki_article_allowed_users WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM wiki_category_editors WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM sent_daily_thoughts WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM hr_requests WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM hr_approvals WHERE approver_id = ?', [userId]);
+    db.run('DELETE FROM calls WHERE initiator_id = ? OR peer_id = ?', [userId, userId]);
+    db.run('DELETE FROM admin_user_sessions WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM user_sessions WHERE user_id = ?', [userId]);
+
+    // 7. Таблицы с внешним ключом на users (без ON DELETE CASCADE)
+    db.run('DELETE FROM user_device_sessions WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM fcm_tokens WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM push_subscriptions WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM support_requests WHERE user_id = ?', [userId]);
+    db.run('DELETE FROM scheduled_messages WHERE user_id = ?', [userId]);
+
+    // 8. Авторство в разделах
+    db.run('UPDATE chats SET created_by = ? WHERE created_by = ?', [DELETED_USER_ID, userId]);
+    db.run('UPDATE announcements SET created_by = ? WHERE created_by = ?', [DELETED_USER_ID, userId]);
+    db.run('UPDATE polls SET creator_id = ? WHERE creator_id = ?', [DELETED_USER_ID, userId]);
+    db.run('UPDATE wiki_articles SET created_by = NULL WHERE created_by = ?', [userId]);
+    db.run('UPDATE wiki_articles SET updated_by = NULL WHERE updated_by = ?', [userId]);
+
+    // 9. Сам пользователь
+    db.run('DELETE FROM users WHERE id = ?', [userId]);
+  });
+
+  try {
+    removeUser();
+  } catch (err) {
+    console.error('Ошибка удаления пользователя:', err);
+    return res.status(500).json({ error: 'Ошибка удаления пользователя' });
+  }
 
   res.json({ success: true });
 });

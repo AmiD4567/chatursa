@@ -1,3 +1,5 @@
+import Banner from './Banner';
+
 export default function UpdateBanner({
   show,
   status,
@@ -10,10 +12,50 @@ export default function UpdateBanner({
 }) {
   if (!show) return null;
   return (
-    <div className="update-banner">
-      <div className="update-banner-content">
-        <span className="update-banner-icon">📦</span>
-        <div className="update-banner-text">
+    <Banner
+      prefix="update-banner"
+      icon="📦"
+      actions={
+        <>
+          {status === 'available' && electronInfo && (
+            <>
+              <button className="update-banner-btn" onClick={onStartDownload}>
+                Обновить
+              </button>
+              <button className="update-banner-dismiss" onClick={onClose}>
+                Отмена
+              </button>
+            </>
+          )}
+          {status === 'available' && browserInfo && (
+            <>
+              <button
+                className="update-banner-btn"
+                onClick={() => {
+                  window.open(browserInfo.releaseUrl, '_blank');
+                  onClose();
+                }}
+              >
+                Обновить
+              </button>
+              <button className="update-banner-dismiss" onClick={onClose}>
+                Отмена
+              </button>
+            </>
+          )}
+          {status === 'ready' && (
+            <button className="update-banner-btn" onClick={onInstall}>
+              Установить и перезапустить
+            </button>
+          )}
+          {(status === 'checking' || status === 'downloading') && (
+            <button className="update-banner-dismiss" onClick={onClose}>
+              Отмена
+            </button>
+          )}
+        </>
+      }
+    >
           {status === 'checking' && (
             <>
               <strong>Проверка обновлений...</strong>
@@ -62,46 +104,6 @@ export default function UpdateBanner({
               <p>Не удалось проверить наличие новых версий.</p>
             </>
           )}
-        </div>
-      </div>
-      <div className="update-banner-actions">
-        {status === 'available' && electronInfo && (
-          <>
-            <button className="update-banner-btn" onClick={onStartDownload}>
-              Обновить
-            </button>
-            <button className="update-banner-dismiss" onClick={onClose}>
-              Отмена
-            </button>
-          </>
-        )}
-        {status === 'available' && browserInfo && (
-          <>
-            <button
-              className="update-banner-btn"
-              onClick={() => {
-                window.open(browserInfo.releaseUrl, '_blank');
-                onClose();
-              }}
-            >
-              Обновить
-            </button>
-            <button className="update-banner-dismiss" onClick={onClose}>
-              Отмена
-            </button>
-          </>
-        )}
-        {status === 'ready' && (
-          <button className="update-banner-btn" onClick={onInstall}>
-            Установить и перезапустить
-          </button>
-        )}
-        {(status === 'checking' || status === 'downloading') && (
-          <button className="update-banner-dismiss" onClick={onClose}>
-            Отмена
-          </button>
-        )}
-      </div>
-    </div>
+    </Banner>
   );
 }

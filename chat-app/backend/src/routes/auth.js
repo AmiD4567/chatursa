@@ -149,7 +149,7 @@ app.get('/api/profile/:userId', (req, res) => {
 
 // API для обновления профиля
 app.put('/api/profile', (req, res) => {
-  const { userId, username, fullName, birthDate, about, mobilePhone, workPhone, statusText } = req.body;
+  const { userId, username, email, fullName, birthDate, about, mobilePhone, workPhone, statusText } = req.body;
 
   if (!userId) {
     return res.status(400).json({ error: 'userId обязателен' });
@@ -162,6 +162,12 @@ app.put('/api/profile', (req, res) => {
   const safeFullName = fullName === undefined || fullName === '' ? null : fullName;
   const safeBirthDate = birthDate === undefined || birthDate === '' ? null : birthDate;
   const safeAbout = about === undefined || about === '' ? null : about;
+
+  // Обработка email: если не передан - не меняем; если передан - проверяем уникальность
+  let safeEmail = undefined;
+  if (email !== undefined && email !== null && String(email).trim() !== '') {
+    safeEmail = String(email).trim().toLowerCase();
+  }
   
   // Обработка телефонов: если не переданы - оставляем null (не меняем)
   // Если переданы пустые - сохраняем NULL в БД
@@ -173,6 +179,14 @@ app.put('/api/profile', (req, res) => {
   const existingUser = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   if (!existingUser) {
     return res.status(404).json({ error: 'Пользователь не найден' });
+  }
+
+  // Проверка уникальности email (если email меняется на занятый другим пользователем)
+  if (safeEmail !== undefined) {
+    const emailTaken = db.prepare('SELECT id FROM users WHERE LOWER(email) = ? AND id != ?').get(safeEmail, userId);
+    if (emailTaken) {
+      return res.status(400).json({ error: 'Пользователь с таким email уже существует' });
+    }
   }
 
   try {
@@ -201,6 +215,7 @@ app.put('/api/profile', (req, res) => {
     db.run(`
       UPDATE users
       SET username = COALESCE(?, username),
+          email = COALESCE(?, email),
           full_name = COALESCE(?, full_name),
           birth_date = COALESCE(?, birth_date),
           about = COALESCE(?, about),
@@ -208,7 +223,7 @@ app.put('/api/profile', (req, res) => {
           work_phone = ?,
           status_text = COALESCE(?, status_text)
       WHERE id = ?
-    `, [safeUsername, safeFullName, safeBirthDate, safeAbout, mobilePhoneValue, workPhoneValue, safeStatusText, userId]);
+    `, [safeUsername, safeEmail, safeFullName, safeBirthDate, safeAbout, mobilePhoneValue, workPhoneValue, safeStatusText, userId]);
 
 
     const updatedUser = db.prepare('SELECT id, username, email, avatar, full_name, birth_date, about, mobile_phone, work_phone, status_text FROM users WHERE id = ?').get(userId);

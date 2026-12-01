@@ -364,71 +364,69 @@ h6.booking-title {
    DARK THEME — Calendar Tasks & Bookings
    ======================================== */
 
-@media (prefers-color-scheme: dark) {
-  .calendar-task-item {
+[data-theme="dark"] .calendar-task-item {
     background: var(--task-bg, #1a1a2e);
     border-color: var(--border-color, #2a2a3e);
   }
   
-  .calendar-task-item:hover {
+  [data-theme="dark"] .calendar-task-item:hover {
     background: var(--task-hover-bg, #222240);
     border-color: var(--task-hover-border, #3a3a5e);
     box-shadow: 0 2px 6px rgba(0,0,0,0.2);
   }
   
-  .calendar-task-time-range {
+  [data-theme="dark"] .calendar-task-time-range {
     color: var(--time-color, #8890ff);
     background: var(--time-bg, rgba(102,126,234,0.15));
   }
   
-  .calendar-task-title {
+  [data-theme="dark"] .calendar-task-title {
     color: var(--text-primary, #e8e8f0);
   }
   
-  .calendar-task-actions {
+  [data-theme="dark"] .calendar-task-actions {
     border-top: none;
   }
   
-  .task-action-btn:hover {
+  [data-theme="dark"] .task-action-btn:hover {
     background: rgba(255,255,255,0.08);
   }
   
-  .booking-item {
+  [data-theme="dark"] .booking-item {
     background: var(--task-bg, #1a1a2e);
     border-color: var(--border-color, #2a2a3e);
   }
   
-  .booking-item:hover {
+  [data-theme="dark"] .booking-item:hover {
     background: var(--task-hover-bg, #222240);
     border-color: var(--task-hover-border, #3a3a5e);
     box-shadow: 0 2px 6px rgba(0,0,0,0.2);
   }
   
-  .booking-time-range {
+  [data-theme="dark"] .booking-time-range {
     color: var(--time-color, #8890ff);
     background: var(--time-bg, rgba(102,126,234,0.15));
   }
   
-  .booking-title {
+  [data-theme="dark"] .booking-title {
     color: var(--text-primary, #e8e8f0);
   }
   
-  .booking-action-btn:hover {
+  [data-theme="dark"] .booking-action-btn:hover {
     background: rgba(102,126,234,0.25);
   }
   
-  .booking-participants {
+  [data-theme="dark"] .booking-participants {
     color: var(--text-tertiary, #6a7);
   }
   
-  .booking-participants .participants-icon {
+  [data-theme="dark"] .booking-participants .participants-icon {
     opacity: 0.5;
   }
   
-  .selected-day-header {
+[data-theme="dark"] .selected-day-header {
     border-bottom-color: var(--border-color, #2a2a3e);
   }
-}
 
 /* ========================================
    FONT SIZE — set via --font-size-base from JS

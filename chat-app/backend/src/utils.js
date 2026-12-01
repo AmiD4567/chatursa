@@ -3,6 +3,12 @@
  * всё, что требует db, оформлено фабрикой.
  */
 
+// Служебный аккаунт, на который переводится авторство при удалении пользователя.
+// Должен существовать в users, иначе INNER JOIN users в выборках сообщений
+// выбросит строки и переписка «пропадёт» из ленты.
+const DELETED_USER_ID = 'deleted-user';
+const DELETED_USERNAME = 'Удалённый пользователь';
+
 // Сравнение версий вида '1.2.3' → -1 | 0 | 1
 function compareVersions(v1, v2) {
   const p1 = v1.split('.').map(Number);
@@ -51,4 +57,4 @@ function createGetPollWithVotes(db) {
   };
 }
 
-module.exports = { compareVersions, createGetPollWithVotes };
+module.exports = { compareVersions, createGetPollWithVotes, DELETED_USER_ID, DELETED_USERNAME };

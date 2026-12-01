@@ -642,6 +642,41 @@
   margin-top: 4px;
 }
 
+.chat-item-skeleton {
+  pointer-events: none;
+  align-items: center;
+}
+
+.chat-item-skeleton .chat-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-item-skeleton .skeleton-line {
+  margin-bottom: 6px;
+}
+
+.skeleton-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: linear-gradient(90deg, var(--border-color, rgba(255,255,255,0.08)) 25%, transparent 50%, var(--border-color, rgba(255,255,255,0.08)) 75%);
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.5s ease-in-out infinite;
+}
+
+[data-theme="light"] .skeleton-avatar {
+  background: linear-gradient(90deg, rgba(0,0,0,0.06) 25%, rgba(0,0,0,0.02) 50%, rgba(0,0,0,0.06) 75%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-line,
+  .skeleton-avatar {
+    animation: none;
+  }
+}
+
 @keyframes skeletonShimmer {
   0% { background-position: 200% 0; }
   100% { background-position: -200% 0; }

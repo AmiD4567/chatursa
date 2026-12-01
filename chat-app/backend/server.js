@@ -587,7 +587,7 @@ function getChatMessages(chatId, limit = 100, userId = null, beforeTs = null) {
 }
 
 function getAllUsers() {
-  return db.prepare('SELECT id, username, avatar, status, full_name, birth_date, work_phone, mobile_phone, status_text, about, last_seen FROM users').all();
+  return db.prepare("SELECT id, username, avatar, status, full_name, birth_date, work_phone, mobile_phone, status_text, about, last_seen FROM users WHERE id != 'deleted-user'").all();
 }
 
 // ============================================

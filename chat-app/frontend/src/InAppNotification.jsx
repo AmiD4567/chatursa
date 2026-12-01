@@ -66,7 +66,7 @@ function InAppToast({ notification, onDismiss, onSelectChat, renderEmoji }) {
         <div className="in-app-notification-title">{notification.title}</div>
         <div className="in-app-notification-body">{notification.body}</div>
       </div>
-      <button className="in-app-notification-close" onClick={handleClose}>✕</button>
+      <button className="in-app-notification-close" aria-label="Закрыть уведомление" onClick={handleClose}>✕</button>
     </div>
   );
 }

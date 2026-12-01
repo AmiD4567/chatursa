@@ -9,8 +9,12 @@ const CONFETTI_COLORS = ['#667eea', '#764ba2', '#f093fb', '#4facfe', '#ffd700', 
  * анимация заканчивается в невидимом состоянии (pointer-events: none).
  */
 export default function ConfettiOverlay() {
+  const reducedMotion = React.useMemo(
+    () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+    []
+  );
   const pieces = React.useMemo(() => (
-    Array.from({ length: 110 }, (_, i) => ({
+    reducedMotion ? [] : Array.from({ length: 110 }, (_, i) => ({
       id: i,
       left: Math.random() * 100,
       delay: Math.random() * 0.8,
@@ -21,7 +25,9 @@ export default function ConfettiOverlay() {
       drift: -80 + Math.random() * 160,
       spin: (360 + Math.random() * 900) * (Math.random() > 0.5 ? 1 : -1),
     }))
-  ), []);
+  ), [reducedMotion]);
+
+  if (reducedMotion) return null;
 
   return (
     <div className="confetti-overlay" aria-hidden="true">

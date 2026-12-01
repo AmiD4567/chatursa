@@ -75,7 +75,7 @@ function MessageInput({
           <div className="inline-reply-bar">
             <span className="inline-reply-icon">↩</span>
             <span className="inline-reply-label">Ответ на сообщение от {replyToMessage.senderName}</span>
-            <button type="button" className="inline-reply-cancel" onClick={onCancelReply} title="Отменить ответ">✕</button>
+            <button type="button" className="inline-reply-cancel" aria-label="Отменить ответ" onClick={onCancelReply} title="Отменить ответ">✕</button>
           </div>
           <p className="inline-reply-text">{stripStickerMarkers(replyToMessage.text)}</p>
         </div>
@@ -85,7 +85,7 @@ function MessageInput({
         <div className="edit-mode-indicator">
           <span className="edit-mode-icon">✏️</span>
           <span className="edit-mode-text">Режим редактирования</span>
-          <button type="button" className="edit-mode-cancel" onClick={onCancelEdit} title="Отменить редактирование">✕</button>
+          <button type="button" className="edit-mode-cancel" aria-label="Отменить редактирование" onClick={onCancelEdit} title="Отменить редактирование">✕</button>
         </div>
       )}
       <input
@@ -106,7 +106,7 @@ function MessageInput({
           {selectedFiles.map((f, i) => (
             <span className="selected-file-main" key={i}>
               📎 {f.name}
-              <button type="button" onClick={() => {
+              <button type="button" aria-label="Удалить файл" onClick={() => {
                 setSelectedFiles(prev => prev.filter((_, idx) => idx !== i));
                 if (fileInputRef.current) fileInputRef.current.value = '';
               }}>✕</button>

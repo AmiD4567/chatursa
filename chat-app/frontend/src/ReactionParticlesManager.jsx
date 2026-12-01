@@ -16,6 +16,7 @@ export function ReactionParticlesProvider({ children }) {
 
   /** Запуск частиц: от startRect к endRect */
   const spawn = useCallback((emoji, startRect, endRect) => {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
     // Если rect нулевой — пробуем найти бейдж в DOM по эмодзи и ID сообщения
     if (!startRect || !endRect || !startRect.width || !startRect.height) {
       console.log('[ReactionParticles] spawn: invalid rect, skipping', emoji, startRect, endRect);

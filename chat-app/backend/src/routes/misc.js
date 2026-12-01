@@ -70,7 +70,7 @@ app.get('/api/check-update', async (req, res) => {
 
 app.get('/api/users', (req, res) => {
   try {
-    const users = db.prepare('SELECT id, username, avatar FROM users').all();
+    const users = db.prepare("SELECT id, username, avatar FROM users WHERE id != 'deleted-user'").all();
     res.json({ users });
   } catch (err) {
     console.error('Ошибка получения пользователей:', err);
